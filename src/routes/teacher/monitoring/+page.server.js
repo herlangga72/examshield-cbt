@@ -1,9 +1,9 @@
-import { listActiveTeacherAttempts } from '#lib/server/attempts.js';
+import { listOpenTeacherAttempts } from '#lib/server/attempts.js';
 
 /** @type {import('./$types').PageServerLoad} */
 export async function load() {
 	return {
-		active: await listActiveTeacherAttempts(),
+		active: await listOpenTeacherAttempts(),
 		serverNow: Date.now()
 	};
 }

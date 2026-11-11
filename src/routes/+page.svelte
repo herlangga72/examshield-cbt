@@ -34,6 +34,7 @@
 	let examUrl = $state('');
 	let violationCount = $state(0);
 	let secondsLeft = $state(0);
+	let extensionCount = $state(0);
 	let isExamActive = $state(false);
 	let noticeMessage = $state('');
 	/** @type {'info' | 'warn' | 'danger'} */
@@ -220,6 +221,7 @@
 		examUrl = payload.url || '';
 		attemptId = payload.attempt.id;
 		violationCount = Number(payload.attempt.violations) || 0;
+		extensionCount = Number(payload.attempt.extensionCount) || 0;
 		secondsLeft = Math.max(0, Number(payload.attempt.remainingSeconds) || 0);
 		isExamActive = true;
 		step = 'exam';
@@ -310,6 +312,11 @@
 
 			if (!isExamActive || attemptId !== checkedId) return;
 			violationCount = Number(payload.attempt.violations) || violationCount;
+			const latestExtensions = Number(payload.attempt.extensionCount) || 0;
+			if (latestExtensions > extensionCount) {
+				extensionCount = latestExtensions;
+				showNotice('Waktu ujian telah ditambah oleh guru.', 'info');
+			}
 
 			if (payload.attempt.status === 'finished') {
 				finishExamSession({
@@ -417,6 +424,7 @@
 		examUrl = '';
 		violationCount = 0;
 		secondsLeft = 0;
+		extensionCount = 0;
 		examDeadline = 0;
 		timeUpNotified = false;
 		step = 'select';

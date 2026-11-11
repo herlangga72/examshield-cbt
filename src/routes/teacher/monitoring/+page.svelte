@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { api } from '#lib/teacher-api.js';
 	import { formatDuration } from '#lib/exam-timer.js';
+	import ExtendTimeModal from '#lib/components/ExtendTimeModal.svelte';
 
 	let { data } = $props();
 
@@ -16,13 +17,17 @@
 	let notice = $state('');
 	let lastUpdated = $state(new Date());
 	let busyId = $state('');
+	/** @type {any | null} */
+	let extendTarget = $state(null);
+	const activeCount = $derived(attempts.filter((attempt) => attempt.status === 'active').length);
+	const expiredCount = $derived(attempts.filter((attempt) => attempt.status === 'expired').length);
 
 	async function refresh() {
 		if (loading) return;
 		loading = true;
 
 		try {
-			const payload = await api('/api/attempts?status=active&limit=200');
+			const payload = await api('/api/attempts?status=open&limit=200');
 			attempts = payload.attempts;
 			clockOffset = payload.serverNow - Date.now();
 			lastUpdated = new Date();
@@ -61,6 +66,31 @@
 		}
 	}
 
+	/**
+	 * @param {number} minutes
+	 * @param {string} reason
+	 */
+	async function extendTime(minutes, reason) {
+		if (!extendTarget) return;
+		const target = extendTarget;
+		busyId = target.id;
+		error = '';
+		notice = '';
+
+		try {
+			await api(`/api/attempts/${encodeURIComponent(target.id)}/extend`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ minutes, reason })
+			});
+			notice = `Waktu ${target.studentName} ditambah ${minutes} menit.`;
+			extendTarget = null;
+			await refresh();
+		} finally {
+			busyId = '';
+		}
+	}
+
 	/** @param {any} attempt */
 	function remaining(attempt) {
 		const now = tick + clockOffset;
@@ -94,7 +124,8 @@
 		<div>
 			<h1 class="text-xl sm:text-2xl font-bold text-slate-800">Pengawasan Langsung</h1>
 			<p class="text-sm text-slate-500">
-				{attempts.length} sesi aktif. Diperbarui otomatis setiap 5 detik.
+				{activeCount} sesi aktif{expiredCount > 0 ? `, ${expiredCount} waktu habis` : ''}. Diperbarui
+				otomatis setiap 5 detik.
 			</p>
 		</div>
 		<button
@@ -138,9 +169,14 @@
 							<p class="font-bold text-slate-800 text-sm truncate">{attempt.studentName}</p>
 							<p class="text-xs text-slate-500">NISN {attempt.nisn} &middot; {attempt.subject}</p>
 						</div>
-						<span
-							class="text-xs font-mono font-bold shrink-0 {remainingClass(attempt)}"
-						>{remaining(attempt)}</span>
+						<div class="text-right shrink-0">
+							<span class="text-xs font-mono font-bold {remainingClass(attempt)}">
+								{attempt.status === 'expired' ? 'Waktu Habis' : remaining(attempt)}
+							</span>
+							<p class="text-[10px] font-semibold {attempt.status === 'expired' ? 'text-rose-600' : 'text-emerald-600'}">
+								{attempt.status === 'expired' ? 'Perlu perpanjangan' : 'Aktif'}
+							</p>
+						</div>
 					</div>
 					<div class="flex items-center gap-2 text-xs">
 						<span class="px-2 py-1 rounded bg-amber-50 text-amber-700 font-semibold">
@@ -149,15 +185,29 @@
 						<span class="px-2 py-1 rounded bg-slate-100 text-slate-600">
 							{attempt.strikes} strike
 						</span>
+						{#if attempt.extensionCount > 0}
+							<span class="px-2 py-1 rounded bg-indigo-50 text-indigo-700 font-semibold">
+								+{Math.round(attempt.extendedMs / 60000)} mnt
+							</span>
+						{/if}
 					</div>
-					<button
-						onclick={() => forceEnd(attempt)}
-						disabled={busyId === attempt.id}
-						class="w-full min-h-11 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 text-xs font-semibold disabled:opacity-50"
-					>
-						<i class="fas fa-stop me-1"></i>
-						{busyId === attempt.id ? 'Mengakhiri...' : 'Akhiri Sesi'}
-					</button>
+					<div class="flex gap-2">
+						<button
+							onclick={() => (extendTarget = attempt)}
+							disabled={busyId === attempt.id}
+							class="flex-1 min-h-11 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold disabled:opacity-50"
+						>
+							<i class="fas fa-clock me-1"></i> Tambah Waktu
+						</button>
+						<button
+							onclick={() => forceEnd(attempt)}
+							disabled={busyId === attempt.id}
+							class="flex-1 min-h-11 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 text-xs font-semibold disabled:opacity-50"
+						>
+							<i class="fas fa-stop me-1"></i>
+							{busyId === attempt.id ? 'Memproses...' : 'Akhiri Sesi'}
+						</button>
+					</div>
 				</div>
 			{/each}
 		</div>
@@ -171,6 +221,7 @@
 						<th class="p-3">NISN</th>
 						<th class="p-3">Mapel</th>
 						<th class="p-3">Sisa Waktu</th>
+						<th class="p-3">Status</th>
 						<th class="p-3">Pelanggaran</th>
 						<th class="p-3">Strike</th>
 						<th class="p-3">Mulai</th>
@@ -183,7 +234,23 @@
 							<td class="p-3 font-bold text-slate-800">{attempt.studentName}</td>
 							<td class="p-3 font-mono">{attempt.nisn}</td>
 							<td class="p-3">{attempt.subject}</td>
-							<td class="p-3 font-mono font-bold {remainingClass(attempt)}">{remaining(attempt)}</td>
+							<td class="p-3 font-mono font-bold {remainingClass(attempt)}">
+								{attempt.status === 'expired' ? 'Waktu Habis' : remaining(attempt)}
+								{#if attempt.extensionCount > 0}
+									<p class="text-[10px] font-sans font-semibold text-indigo-600">
+										+{Math.round(attempt.extendedMs / 60000)} menit
+									</p>
+								{/if}
+							</td>
+							<td class="p-3">
+								<span
+									class="px-2 py-1 rounded font-semibold {attempt.status === 'expired'
+										? 'bg-rose-50 text-rose-700'
+										: 'bg-emerald-50 text-emerald-700'}"
+								>
+									{attempt.status === 'expired' ? 'Waktu Habis' : 'Aktif'}
+								</span>
+							</td>
 							<td class="p-3">
 								<span class="px-2 py-1 rounded bg-amber-50 text-amber-700 font-semibold">
 									{attempt.violations}
@@ -194,14 +261,23 @@
 								{new Date(attempt.startedAt).toLocaleTimeString('id-ID')}
 							</td>
 							<td class="p-3 text-center">
-								<button
-									onclick={() => forceEnd(attempt)}
-									disabled={busyId === attempt.id}
-									class="min-h-11 px-3 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 font-semibold disabled:opacity-50"
-								>
-									<i class="fas fa-stop me-1"></i>
-									{busyId === attempt.id ? 'Mengakhiri...' : 'Akhiri'}
-								</button>
+								<div class="flex items-center justify-center gap-1.5">
+									<button
+										onclick={() => (extendTarget = attempt)}
+										disabled={busyId === attempt.id}
+										class="min-h-11 px-2 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-semibold disabled:opacity-50"
+									>
+										<i class="fas fa-clock me-1"></i> Waktu
+									</button>
+									<button
+										onclick={() => forceEnd(attempt)}
+										disabled={busyId === attempt.id}
+										class="min-h-11 px-2 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 font-semibold disabled:opacity-50"
+									>
+										<i class="fas fa-stop me-1"></i>
+										{busyId === attempt.id ? 'Memproses...' : 'Akhiri'}
+									</button>
+								</div>
 							</td>
 						</tr>
 					{/each}
@@ -210,3 +286,11 @@
 		</div>
 	{/if}
 </div>
+
+<ExtendTimeModal
+	open={Boolean(extendTarget)}
+	studentName={extendTarget?.studentName ?? ''}
+	subject={extendTarget?.subject ?? ''}
+	onclose={() => (extendTarget = null)}
+	onsubmit={extendTime}
+/>

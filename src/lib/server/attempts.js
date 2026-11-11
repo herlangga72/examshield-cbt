@@ -63,6 +63,7 @@ export function toClientAttempt(attempt, now = Date.now()) {
 		violations: Number(attempt.violations) || 0,
 		strikes: Number(attempt.strikes) || 0,
 		unlockCount: Number(attempt.unlockCount) || 0,
+		extensionCount: Number(attempt.extensionCount) || 0,
 		endedAt: attempt.endedAt ?? null,
 		exitReason: attempt.exitReason ?? null
 	};
@@ -80,6 +81,10 @@ export function toTeacherAttempt(attempt, now = Date.now()) {
 		endedAt: attempt.endedAt ?? null,
 		exitReason: attempt.exitReason ?? null,
 		resumeCount: Number(attempt.resumeCount) || 0,
+		extensionCount: Number(attempt.extensionCount) || 0,
+		extendedMs: Number(attempt.extendedMs) || 0,
+		lastExtendedAt: attempt.lastExtendedAt ?? null,
+		lastExtensionReason: attempt.lastExtensionReason ?? null,
 		lastViolationAt: attempt.lastViolationAt ?? null,
 		lastViolationReason: attempt.lastViolationReason ?? null
 	};
@@ -192,6 +197,10 @@ export async function startAttempt({ exam, studentName, nisn, clientId, now = Da
 		strikes: 0,
 		unlockCount: 0,
 		resumeCount: 0,
+		extensionCount: 0,
+		extendedMs: 0,
+		lastExtendedAt: null,
+		lastExtensionReason: null,
 		lastResumeAt: iso(now),
 		lastViolationAt: null,
 		lastViolationReason: null,
@@ -253,6 +262,7 @@ export async function resumeAttempt(id, clientId, now = Date.now()) {
 		if (current.status === 'finished') return null;
 
 		const lastResume = Date.parse(current.lastResumeAt || current.startedAt || '') || 0;
+		const afterExtension = Boolean(current.resumeAfterExtension);
 		/** @type {Partial<import('./store.js').Attempt>} */
 		const patch = {
 			resumeCount: (Number(current.resumeCount) || 0) + 1,
@@ -260,7 +270,15 @@ export async function resumeAttempt(id, clientId, now = Date.now()) {
 			updatedAt: iso(now)
 		};
 
-		if (current.status === 'active' && now - lastResume > EXAM_POLICY.attemptResumeGraceMs) {
+		if (afterExtension) {
+			patch.resumeAfterExtension = false;
+		}
+
+		if (
+			!afterExtension &&
+			current.status === 'active' &&
+			now - lastResume > EXAM_POLICY.attemptResumeGraceMs
+		) {
 			patch.violations = (Number(current.violations) || 0) + 1;
 			patch.strikes = (Number(current.strikes) || 0) + 1;
 			patch.lastViolationAt = iso(now);
@@ -328,6 +346,65 @@ export async function heartbeatAttempt(id, clientId, now = Date.now()) {
 	}
 
 	return toClientAttempt(current, now);
+}
+
+/**
+ * Teacher adds time to a session. A reason is mandatory so every extension is
+ * auditable. An expired attempt becomes active again with the new deadline.
+ *
+ * @param {string} id
+ * @param {{ minutes: number, reason: string, now?: number }} options
+ */
+export async function extendAttempt(id, { minutes, reason, now = Date.now() }) {
+	const existing = await findAttempt(id);
+	if (!existing) throw new AttemptError('Sesi ujian tidak ditemukan.', 404, 'not-found');
+	if (existing.status === 'finished') {
+		throw new AttemptError('Sesi ujian sudah diakhiri dan tidak bisa ditambah waktu.', 409, 'finished');
+	}
+
+	const amount = Number(minutes);
+	if (!Number.isInteger(amount) || amount < 1 || amount > 120) {
+		throw new AttemptError('Tambahan waktu harus antara 1 dan 120 menit.', 400, 'invalid-minutes');
+	}
+
+	const cleanReason = String(reason ?? '').trim().slice(0, EXAM_POLICY.maxViolationReasonLength);
+	if (cleanReason.length < 5) {
+		throw new AttemptError('Alasan penambahan waktu wajib diisi minimal 5 karakter.', 400, 'reason-required');
+	}
+
+	const addMs = amount * 60 * 1000;
+	const updated = await mutateAttempt(id, (current) => {
+		if (current.status === 'finished') return null;
+		const base = Math.max(now, Number(current.deadline) || 0);
+		const wasExpired = current.status === 'expired';
+		/** @type {Partial<import('./store.js').Attempt>} */
+		const patch = {
+			status: 'active',
+			deadline: base + addMs,
+			endedAt: null,
+			exitReason: null,
+			extensionCount: (Number(current.extensionCount) || 0) + 1,
+			extendedMs: (Number(current.extendedMs) || 0) + addMs,
+			lastExtendedAt: iso(now),
+			lastExtensionReason: cleanReason,
+			updatedAt: iso(now)
+		};
+		if (wasExpired) patch.resumeAfterExtension = true;
+		return patch;
+	});
+
+	if (!updated) {
+		throw new AttemptError('Sesi ujian sudah diakhiri dan tidak bisa ditambah waktu.', 409, 'finished');
+	}
+
+	await recordAttemptLog({
+		attempt: updated,
+		kind: 'extend',
+		reason: `Tambah waktu ${amount} menit: ${cleanReason}`,
+		totalViolations: updated.violations
+	});
+
+	return updated;
 }
 
 /**
@@ -482,4 +559,18 @@ export async function listTeacherAttempts(now = Date.now()) {
  */
 export async function listActiveTeacherAttempts(now = Date.now()) {
 	return (await listTeacherAttempts(now)).filter((attempt) => attempt.status === 'active');
+}
+
+/**
+ * Active sessions plus expired sessions that a teacher may still extend.
+ * @param {number} [now]
+ */
+export async function listOpenTeacherAttempts(now = Date.now()) {
+	const cutoff = now - 12 * 60 * 60 * 1000;
+	return (await listTeacherAttempts(now)).filter((attempt) => {
+		if (attempt.status === 'active') return true;
+		if (attempt.status !== 'expired') return false;
+		const endedAt = Date.parse(attempt.endedAt || '') || Number(attempt.deadline) || 0;
+		return endedAt >= cutoff;
+	});
 }

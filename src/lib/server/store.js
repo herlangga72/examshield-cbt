@@ -4,7 +4,7 @@ import * as db from './db/index.js';
 
 /** @typedef {{ id:string, subject:string, date:string, startTime:string, endTime:string, duration:number, pin:string, url:string, usesGlobalUrl:boolean }} Exam */
 /** @typedef {{ timestamp:string, studentName:string, nisn:string, subject:string, violationType:string, totalViolations:number, createdAt?:string, id?:string, kind?:string, attemptId?:string, detail?:string }} ViolationLog */
-/** @typedef {{ id:string, examId:string, subject:string, studentName:string, nisn:string, clientId:string, status:'active'|'finished'|'expired', startedAt:string, deadline:number, violations:number, strikes:number, unlockCount:number, resumeCount:number, lastResumeAt:string, lastViolationAt?:string|null, lastViolationReason?:string|null, endedAt?:string|null, exitReason?:string|null, createdAt:string, updatedAt:string }} Attempt */
+/** @typedef {{ id:string, examId:string, subject:string, studentName:string, nisn:string, clientId:string, status:'active'|'finished'|'expired', startedAt:string, deadline:number, violations:number, strikes:number, unlockCount:number, resumeCount:number, lastResumeAt:string, lastViolationAt?:string|null, lastViolationReason?:string|null, endedAt?:string|null, exitReason?:string|null, extensionCount?:number, extendedMs?:number, lastExtendedAt?:string|null, lastExtensionReason?:string|null, resumeAfterExtension?:boolean, createdAt:string, updatedAt:string }} Attempt */
 /** @typedef {{ googleFormUrl:string, webhookUrl:string, initialized?:boolean, updatedAt?:string }} Settings */
 
 /**

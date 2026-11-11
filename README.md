@@ -193,6 +193,13 @@ tidak menghalangi siswa memulai mata pelajaran lain. Saat guru menekan
 **Akhiri Sesi**, layar siswa yang masih terbuka langsung menampilkan
 pemberitahuan bahwa sesi dihentikan oleh guru.
 
+Guru dapat menambah waktu dari halaman **Pengawasan** lewat tombol **Tambah
+Waktu**. Tambahan waktu wajib disertai alasan, dibatasi 1-120 menit, dan
+tercatat di rekap dengan kategori **Tambah Waktu**. Siswa yang masih
+mengerjakan akan menerima waktu baru lewat heartbeat. Sesi yang sudah
+`expired` akan aktif kembali jika guru menambah waktu, sehingga siswa bisa
+masuk lagi dengan PIN ujian.
+
 Batasan web: screenshot, screen recording, dan aplikasi di split-screen tidak
 dapat dideteksi dari browser.
 

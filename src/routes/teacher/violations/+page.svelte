@@ -12,6 +12,7 @@
 		{ value: 'violation', label: 'Pelanggaran', badge: 'bg-rose-50 text-rose-700' },
 		{ value: 'reload', label: 'Muat Ulang', badge: 'bg-amber-50 text-amber-700' },
 		{ value: 'expired', label: 'Waktu Habis', badge: 'bg-slate-100 text-slate-600' },
+		{ value: 'extend', label: 'Tambah Waktu', badge: 'bg-indigo-50 text-indigo-700' },
 		{ value: 'unlock', label: 'Dibuka Guru', badge: 'bg-emerald-50 text-emerald-700' },
 		{ value: 'exit', label: 'Keluar', badge: 'bg-slate-100 text-slate-600' }
 	];

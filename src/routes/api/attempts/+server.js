@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { listTeacherAttempts } from '#lib/server/attempts.js';
+import { listOpenTeacherAttempts, listTeacherAttempts } from '#lib/server/attempts.js';
 
 /**
  * Teacher-only attempt list for the live monitoring page.
@@ -14,8 +14,10 @@ export async function GET({ locals, url }) {
 	const requestedLimit = Number(url.searchParams.get('limit') ?? 200);
 	const limit = Number.isFinite(requestedLimit) ? Math.min(Math.max(requestedLimit, 1), 500) : 200;
 
-	let attempts = await listTeacherAttempts();
-	if (status) attempts = attempts.filter((attempt) => attempt.status === status);
+	let attempts = status === 'open' ? await listOpenTeacherAttempts() : await listTeacherAttempts();
+	if (status && status !== 'open') {
+		attempts = attempts.filter((attempt) => attempt.status === status);
+	}
 
 	return json({ attempts: attempts.slice(0, limit), serverNow: Date.now() });
 }
