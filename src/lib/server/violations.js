@@ -33,7 +33,7 @@ export async function deliverWebhook(log) {
  *
  * @param {{
  *   attempt: any,
- *   kind: 'violation' | 'unlock' | 'exit' | 'reload',
+ *   kind: 'violation' | 'unlock' | 'exit' | 'reload' | 'expired',
  *   reason: string,
  *   totalViolations: number
  * }} input

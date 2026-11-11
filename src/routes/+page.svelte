@@ -8,6 +8,7 @@
 	import EnterPinModal from '#lib/components/EnterPinModal.svelte';
 	import ExitExamModal from '#lib/components/ExitExamModal.svelte';
 	import LockdownOverlay from '#lib/components/LockdownOverlay.svelte';
+	import ExamEndedOverlay from '#lib/components/ExamEndedOverlay.svelte';
 	import { createProctor } from '#lib/proctoring.js';
 	import { formatDuration, secondsRemaining } from '#lib/exam-timer.js';
 	import { EXAM_POLICY } from '#lib/exam-policy.js';
@@ -63,6 +64,13 @@
 	let showExitModal = $state(false);
 	let lockdown = $state(false);
 	let lockdownReason = $state('');
+	let ended = $state(false);
+	let endedTitle = $state('SESI UJIAN BERAKHIR');
+	let endedReason = $state('');
+	let endedAllowForm = $state(false);
+	/** @type {ReturnType<typeof setInterval> | null} */
+	let heartbeatInterval = null;
+	let heartbeatBusy = false;
 
 	let timerDisplay = $derived(
 		isExamActive && secondsLeft <= 0 ? 'WAKTU HABIS' : formatDuration(secondsLeft)
@@ -217,6 +225,10 @@
 		step = 'exam';
 		lockdown = false;
 		lockdownReason = '';
+		ended = false;
+		endedTitle = 'SESI UJIAN BERAKHIR';
+		endedReason = '';
+		endedAllowForm = false;
 
 		storeAttempt(payload.attempt);
 		const strikes = Number(payload.attempt.strikes) || 0;
@@ -224,6 +236,7 @@
 		requestFullScreen();
 		lockKeyboard();
 		requestWakeLock();
+		startHeartbeat();
 		startTimer();
 
 		// A page reload must not clear a lockdown that the server already earned.
@@ -253,7 +266,7 @@
 		if (secondsLeft <= 0 && !timeUpNotified) {
 			timeUpNotified = true;
 			clearTimer();
-			showNotice('Waktu ujian telah habis. Silakan kirimkan jawaban Google Form Anda.', 'danger');
+			expireCurrentAttempt();
 		}
 	}
 
@@ -262,6 +275,153 @@
 			clearInterval(timerInterval);
 			timerInterval = null;
 		}
+	}
+
+	function startHeartbeat() {
+		stopHeartbeat();
+		heartbeatInterval = setInterval(checkAttemptStatus, 5000);
+	}
+
+	function stopHeartbeat() {
+		if (heartbeatInterval !== null) {
+			clearInterval(heartbeatInterval);
+			heartbeatInterval = null;
+		}
+	}
+
+	/**
+	 * Ask the server whether this attempt is still active. This is how a
+	 * teacher force-end or a server-side expiry reaches an already-open page.
+	 */
+	async function checkAttemptStatus() {
+		if (!attemptId || !isExamActive || heartbeatBusy) return;
+		const checkedId = attemptId;
+		heartbeatBusy = true;
+
+		try {
+			const payload = await api(
+				`/api/attempts/${encodeURIComponent(checkedId)}/heartbeat`,
+				{
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ clientId: getClientId() })
+				}
+			);
+
+			if (!isExamActive || attemptId !== checkedId) return;
+			violationCount = Number(payload.attempt.violations) || violationCount;
+
+			if (payload.attempt.status === 'finished') {
+				finishExamSession({
+					title: 'SESI DIHENTIKAN GURU',
+					reason: payload.attempt.exitReason || 'Sesi ujian diakhiri oleh guru pengawas.',
+					allowForm: false
+				});
+				return;
+			}
+
+			if (
+				payload.attempt.status === 'expired' ||
+				Number(payload.attempt.remainingSeconds) <= 0
+			) {
+				finishExamSession({
+					title: 'WAKTU UJIAN HABIS',
+					reason:
+						'Waktu ujian telah habis. Silakan kirimkan jawaban Google Form Anda melalui tombol di bawah.',
+					allowForm: true
+				});
+				return;
+			}
+
+			const remaining = Math.max(0, Number(payload.attempt.remainingSeconds) || 0);
+			secondsLeft = remaining;
+			examDeadline = Date.now() + remaining * 1000;
+		} catch (error) {
+			if (!isExamActive || attemptId !== checkedId) return;
+
+			const status = error instanceof Error ? /** @type {any} */ (error).status : 0;
+			const code = error instanceof Error ? /** @type {any} */ (error).code : '';
+
+			if (status === 409 && code === 'expired') {
+				finishExamSession({
+					title: 'WAKTU UJIAN HABIS',
+					reason:
+						'Waktu ujian telah habis. Silakan kirimkan jawaban Google Form Anda melalui tombol di bawah.',
+					allowForm: true
+				});
+			} else if (status === 409 || status === 404 || status === 403) {
+				finishExamSession({
+					title: 'SESI UJIAN BERAKHIR',
+					reason: 'Sesi ujian ini sudah berakhir. Silakan kembali ke portal.',
+					allowForm: false
+				});
+			}
+		} finally {
+			heartbeatBusy = false;
+		}
+	}
+
+	/**
+	 * @param {{ title?: string, reason: string, allowForm?: boolean }} options
+	 */
+	function finishExamSession({
+		title = 'SESI UJIAN BERAKHIR',
+		reason,
+		allowForm = false
+	}) {
+		if (ended) return;
+
+		endedTitle = title;
+		endedReason = reason;
+		endedAllowForm = allowForm && Boolean(examUrl);
+		ended = true;
+		isExamActive = false;
+		lockdown = false;
+		lockdownReason = '';
+
+		proctor?.disarm();
+		stopHeartbeat();
+		clearTimer();
+		clearStoredAttempt();
+		attemptId = '';
+		releaseLocks();
+	}
+
+	function expireCurrentAttempt() {
+		const expiredId = attemptId;
+		const deviceId = getClientId();
+
+		finishExamSession({
+			title: 'WAKTU UJIAN HABIS',
+			reason:
+				'Waktu ujian telah habis. Silakan kirimkan jawaban Google Form Anda melalui tombol di bawah.',
+			allowForm: true
+		});
+
+		if (!expiredId) return;
+		fetch(`/api/attempts/${encodeURIComponent(expiredId)}/heartbeat`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ clientId: deviceId })
+		}).catch((error) =>
+			console.error('[examshield] Gagal menandai sesi kedaluwarsa:', error)
+		);
+	}
+
+	function leaveEndedExam() {
+		ended = false;
+		endedTitle = 'SESI UJIAN BERAKHIR';
+		endedReason = '';
+		endedAllowForm = false;
+		activeExam = null;
+		examUrl = '';
+		violationCount = 0;
+		secondsLeft = 0;
+		examDeadline = 0;
+		timeUpNotified = false;
+		step = 'select';
+		showNotice('Anda telah keluar dari sesi ujian.', 'info');
+		void refreshPublicExams();
 	}
 
 	function requestFullScreen() {
@@ -326,7 +486,12 @@
 		clearStoredAttempt();
 		attemptId = '';
 		isExamActive = false;
+		ended = false;
+		endedTitle = 'SESI UJIAN BERAKHIR';
+		endedReason = '';
+		endedAllowForm = false;
 		proctor?.disarm();
+		stopHeartbeat();
 		clearTimer();
 		examDeadline = 0;
 		timeUpNotified = false;
@@ -417,6 +582,7 @@
 		// the wake lock (the OS releases it while the page is hidden).
 		syncTimer();
 		requestWakeLock();
+		void checkAttemptStatus();
 	}
 
 	function retryFullscreenSoon() {
@@ -472,6 +638,9 @@
 			}
 		} catch (error) {
 			clearStoredAttempt();
+			if (error instanceof Error && /** @type {any} */ (error).code === 'expired') {
+				showNotice('Waktu ujian sudah habis. Sesi tidak dapat dilanjutkan.', 'danger');
+			}
 			console.warn('[examshield] Sesi lama tidak dapat dilanjutkan:', error);
 		}
 	}
@@ -491,6 +660,7 @@
 		return () => {
 			proctor?.stop();
 			proctor = null;
+			stopHeartbeat();
 			if (noticeTimer) clearTimeout(noticeTimer);
 			if (fullscreenRetryTimer) clearTimeout(fullscreenRetryTimer);
 			clearTimer();
@@ -588,3 +758,12 @@
 />
 
 <LockdownOverlay open={lockdown} reason={lockdownReason} onUnlock={unlockExam} />
+
+<ExamEndedOverlay
+	open={ended}
+	title={endedTitle}
+	reason={endedReason}
+	allowForm={endedAllowForm}
+	{examUrl}
+	onLeave={leaveEndedExam}
+/>

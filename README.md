@@ -181,9 +181,17 @@ konsisten.
 - `POST /api/exams/[id]/unlock` memvalidasi PIN dengan perbandingan timing-safe, lalu membuat sesi ujian di server.
 - Sesi terikat ke `clientId` perangkat. Perangkat lain dengan NISN yang sama ditolak (`409 other-device`) dan dicatat sebagai pelanggaran.
 - `POST /api/attempts/[id]/resume` memulihkan sesi setelah reload tanpa menambah waktu; reload setelah masa tenggang dicatat sebagai pelanggaran.
+- `POST /api/attempts/[id]/heartbeat` dipanggil halaman ujian setiap 5 detik. Jika guru mengakhiri sesi atau waktu habis, layar siswa langsung ditutup tanpa perlu reload.
 - `POST /api/attempts/[id]/violations` adalah satu-satunya jalur penulisan pelanggaran siswa. Server yang menentukan jumlah pelanggaran dan strike, bukan browser.
 - `POST /api/attempts/[id]/unlock` dan `/exit` memerlukan PIN guru. `/force-end` hanya untuk guru yang login.
 - `GET /api/logs` dan `GET /api/attempts` hanya untuk guru. `POST /api/logs` sudah dihapus agar siswa tidak bisa memalsukan rekap.
+
+Saat waktu habis, sesi ditandai `expired`, layar ujian diblokir, dan siswa
+mendapat tombol untuk membuka Google Form di tab baru agar jawaban terakhir
+tetap bisa dikirim. Sesi `expired` tidak bisa dilanjutkan lewat reload, tetapi
+tidak menghalangi siswa memulai mata pelajaran lain. Saat guru menekan
+**Akhiri Sesi**, layar siswa yang masih terbuka langsung menampilkan
+pemberitahuan bahwa sesi dihentikan oleh guru.
 
 Batasan web: screenshot, screen recording, dan aplikasi di split-screen tidak
 dapat dideteksi dari browser.

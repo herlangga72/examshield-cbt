@@ -62,7 +62,9 @@ export function toClientAttempt(attempt, now = Date.now()) {
 		remainingSeconds: remainingSeconds(attempt, now),
 		violations: Number(attempt.violations) || 0,
 		strikes: Number(attempt.strikes) || 0,
-		unlockCount: Number(attempt.unlockCount) || 0
+		unlockCount: Number(attempt.unlockCount) || 0,
+		endedAt: attempt.endedAt ?? null,
+		exitReason: attempt.exitReason ?? null
 	};
 }
 
@@ -83,11 +85,6 @@ export function toTeacherAttempt(attempt, now = Date.now()) {
 	};
 }
 
-/** @param {any[]} attempts @param {string} nisn */
-function findOpenAttempt(attempts, nisn) {
-	return attempts.find((attempt) => attempt.nisn === nisn && attempt.status !== 'finished') ?? null;
-}
-
 /**
  * Create or resume a student exam attempt after the exam PIN was verified.
  * A student cannot run two exams at once, and cannot take over an attempt
@@ -102,7 +99,43 @@ function findOpenAttempt(attempts, nisn) {
  * }} input
  */
 export async function startAttempt({ exam, studentName, nisn, clientId, now = Date.now() }) {
-	const existing = findOpenAttempt(await listAttempts(), nisn);
+	const attempts = await listAttempts();
+	let existing = attempts.find((attempt) => attempt.nisn === nisn && attempt.status !== 'finished') ?? null;
+
+	// A stale attempt whose deadline already passed must not block a different
+	// exam, and it must not be resumable for the same exam.
+	if (existing && effectiveStatus(existing, now) === 'expired') {
+		let justExpired = false;
+		const updated = await mutateAttempt(existing.id, (current) => {
+			if (current.status !== 'active') return null;
+			justExpired = true;
+			return {
+				status: 'expired',
+				endedAt: iso(now),
+				exitReason: 'Waktu ujian habis',
+				updatedAt: iso(now)
+			};
+		});
+
+		if (justExpired && updated) {
+			await recordAttemptLog({
+				attempt: updated,
+				kind: 'expired',
+				reason: 'Waktu ujian habis',
+				totalViolations: updated.violations
+			});
+		}
+
+		if (existing.examId === exam.id) {
+			throw new AttemptError(
+				'Waktu ujian untuk mata pelajaran ini sudah habis.',
+				409,
+				'expired'
+			);
+		}
+
+		existing = null;
+	}
 
 	if (existing) {
 		if (existing.examId !== exam.id) {
@@ -185,8 +218,33 @@ export async function resumeAttempt(id, clientId, now = Date.now()) {
 	if (attempt.clientId !== clientId) {
 		throw new AttemptError('Sesi ujian ini bukan milik perangkat Anda.', 403, 'wrong-device');
 	}
-	if (attempt.status === 'finished') {
+	if (effectiveStatus(attempt, now) === 'finished') {
 		throw new AttemptError('Sesi ujian sudah berakhir.', 409, 'finished');
+	}
+	if (effectiveStatus(attempt, now) === 'expired') {
+		let justExpired = false;
+		if (attempt.status === 'active') {
+			const updated = await mutateAttempt(id, (current) => {
+				if (current.status !== 'active') return null;
+				justExpired = true;
+				return {
+					status: 'expired',
+					endedAt: iso(now),
+					exitReason: 'Waktu ujian habis',
+					updatedAt: iso(now)
+				};
+			});
+
+			if (justExpired && updated) {
+				await recordAttemptLog({
+					attempt: updated,
+					kind: 'expired',
+					reason: 'Waktu ujian habis',
+					totalViolations: updated.violations
+				});
+			}
+		}
+		throw new AttemptError('Waktu ujian sudah habis.', 409, 'expired');
 	}
 
 	let reloadCounted = false;
@@ -210,10 +268,6 @@ export async function resumeAttempt(id, clientId, now = Date.now()) {
 			reloadCounted = true;
 		}
 
-		if (current.status === 'active' && now >= Number(current.deadline)) {
-			patch.status = 'expired';
-		}
-
 		return patch;
 	});
 
@@ -229,6 +283,51 @@ export async function resumeAttempt(id, clientId, now = Date.now()) {
 	}
 
 	return { attempt: updated, resumed: true };
+}
+
+/**
+ * Lightweight status check used by the open exam page. It lets the server end
+ * a session when the teacher presses "Akhiri Sesi" or when the deadline has
+ * passed, even if the student never reloads the page.
+ *
+ * @param {string} id
+ * @param {string} clientId
+ * @param {number} [now]
+ */
+export async function heartbeatAttempt(id, clientId, now = Date.now()) {
+	const attempt = await findAttempt(id);
+	if (!attempt) throw new AttemptError('Sesi ujian tidak ditemukan.', 404, 'not-found');
+	if (attempt.clientId !== clientId) {
+		throw new AttemptError('Sesi ujian ini bukan milik perangkat Anda.', 403, 'wrong-device');
+	}
+
+	let current = attempt;
+
+	if (attempt.status === 'active' && now >= Number(attempt.deadline)) {
+		let justExpired = false;
+		const updated = await mutateAttempt(id, (latest) => {
+			if (latest.status !== 'active' || now < Number(latest.deadline)) return null;
+			justExpired = true;
+			return {
+				status: 'expired',
+				endedAt: iso(now),
+				exitReason: 'Waktu ujian habis',
+				updatedAt: iso(now)
+			};
+		});
+
+		if (updated) current = updated;
+		if (justExpired && updated) {
+			await recordAttemptLog({
+				attempt: updated,
+				kind: 'expired',
+				reason: 'Waktu ujian habis',
+				totalViolations: updated.violations
+			});
+		}
+	}
+
+	return toClientAttempt(current, now);
 }
 
 /**
