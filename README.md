@@ -19,7 +19,7 @@ Portal CBT dengan SvelteKit SSR, Firebase/Firestore, multi akun guru, password A
 - URL form baru dikirim ke browser setelah PIN ujian benar. HTML SSR tidak memuat URL maupun PIN.
 - Jadwal ujian, log pelanggaran, akun, dan pengaturan disimpan di Firestore. Untuk development tanpa Firebase, tersedia fallback JSON lokal.
 - Webhook Google Sheets dikirim dari server, jadi tidak terkena CORS.
-- Anti-cheat tetap ada: fullscreen, keyboard lock, deteksi pindah tab, lockdown, timer, dan rekap CSV.
+- Anti-cheat ramah HP: deteksi pindah aplikasi/tab, tombol Back, dan keluar halaman. Layar penuh, blur, dan pintasan hanya memberi peringatan, bukan langsung mengunci. Timer berjalan dari deadline absolut sehingga tidak tertambah saat aplikasi di-background.
 
 ## Menjalankan
 
@@ -138,6 +138,35 @@ Emulator memakai project demo `demo-examshield` dan tidak membutuhkan kredensial
 5. URL baru dipakai sebagai `src` iframe di browser.
 
 Catatan: browser tetap perlu mengetahui URL agar iframe bisa memuat form. Untuk proteksi lebih ketat, gunakan pembatasan akses Google Form atau proxy soal sendiri.
+
+## Anti-cheat (mobile-first)
+
+Logika deteksi ada di `src/lib/proctoring.js` dan sengaja dibuat longgar untuk
+perangkat siswa. Sinyal yang dihitung sebagai pelanggaran hanya:
+
+- **Pindah aplikasi/tab**: `document.hidden` lebih dari 1,2 detik.
+- **Menekan tombol Back**: ditahan dengan history guard dan dicatat sebagai pelanggaran.
+- **Keluar halaman/tutup tab**: dicatat lewat `sendBeacon` saat `pagehide`.
+
+Ambang batas:
+
+| Kondisi | Tindakan |
+| --- | --- |
+| Hidden < 1,2 detik | Diabaikan (dering, keyboard, dialog izin) |
+| Hidden 1,2-6 detik | 1 pelanggaran + peringatan |
+| Hidden >= 6 detik | Langsung lockdown |
+| 3 pelanggaran | Lockdown, buka dengan PIN guru |
+| Back ditekan | 1 pelanggaran + peringatan, tetap di halaman ujian |
+
+Yang **tidak** mengunci layar: kehilangan fullscreen, `window.blur`, membuka
+keyboard, dan pintasan DevTools (hanya diblokir/diperingatkan). Timer memakai
+deadline absolut (`Date.now()`), jadi waktu tetap akurat walau browser
+men-throttle `setInterval` saat aplikasi di background.
+
+Ubah ambang di `PROCTOR_CONFIG` (`src/lib/proctoring.js`) bila perlu.
+
+Batasan web: screenshot, screen recording, dan aplikasi di split-screen tidak
+dapat dideteksi dari browser.
 
 ## Deployment produksi (Firebase Hosting + Cloud Run)
 

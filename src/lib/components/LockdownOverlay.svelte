@@ -1,8 +1,8 @@
 <script>
 	/**
-	 * @type {{ open: boolean, onUnlock: (pin: string) => Promise<void> }}
+	 * @type {{ open: boolean, reason?: string, onUnlock: (pin: string) => Promise<void> }}
 	 */
-	let { open, onUnlock } = $props();
+	let { open, reason = '', onUnlock } = $props();
 
 	let pin = $state('');
 	let error = $state('');
@@ -42,8 +42,11 @@
 		</div>
 		<h2 class="text-2xl font-bold mb-2">UJIAN TERKUNCI!</h2>
 		<p class="text-sm text-red-200 max-w-md mb-6">
-			Sistem mendeteksi bahwa Anda mencoba keluar dari layar penuh, menggunakan tombol pintas, atau
-			berpindah aplikasi.
+			{#if reason}
+				<strong class="block text-white mb-1">{reason}</strong>
+			{/if}
+			Sistem mendeteksi bahwa Anda berpindah aplikasi, menekan tombol kembali, atau keluar dari
+			halaman ujian. Kembali ke ujian dan minta guru membuka kunci.
 		</p>
 
 		<form

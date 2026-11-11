@@ -6,10 +6,10 @@
 	 *   violationCount: number,
 	 *   timerDisplay: string,
 	 *   onExit: () => void,
-	 *   onIframeFocusChange: (focused: boolean) => void
+	 *   onRequestFullscreen?: () => void
 	 * }}
 	 */
-	let { exam, url, violationCount, timerDisplay, onExit, onIframeFocusChange } = $props();
+	let { exam, url, violationCount, timerDisplay, onExit, onRequestFullscreen } = $props();
 
 	/**
 	 * Google Forms needs ?embedded=true to render cleanly inside an iframe.
@@ -59,6 +59,16 @@
 				<span>{timerDisplay}</span>
 			</div>
 
+			{#if onRequestFullscreen}
+				<button
+					onclick={onRequestFullscreen}
+					class="bg-slate-700 hover:bg-slate-600 text-white font-semibold text-xs px-3 py-1 rounded shadow transition flex items-center gap-1.5 border border-slate-600"
+				>
+					<i class="fas fa-expand"></i>
+					<span class="hidden sm:inline">Layar Penuh</span>
+				</button>
+			{/if}
+
 			<button
 				onclick={onExit}
 				class="bg-rose-600 hover:bg-rose-700 text-white font-semibold text-xs px-3 py-1 rounded shadow transition flex items-center gap-1.5 border border-rose-500"
@@ -80,9 +90,6 @@
 			src={iframeUrl}
 			class="w-full h-full min-h-[550px] border-none"
 			allow="autoplay"
-			onmouseenter={() => onIframeFocusChange(true)}
-			onmouseleave={() => onIframeFocusChange(false)}
-			ontouchstart={() => onIframeFocusChange(true)}
 		></iframe>
 	</div>
 </section>

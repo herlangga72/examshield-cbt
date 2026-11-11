@@ -9,6 +9,7 @@
 	import LockdownOverlay from '#lib/components/LockdownOverlay.svelte';
 	import TeacherAuthModal from '#lib/components/TeacherAuthModal.svelte';
 	import TeacherPanel from '#lib/components/TeacherPanel.svelte';
+	import { createProctor } from '#lib/proctoring.js';
 
 	let { data } = $props();
 
@@ -32,14 +33,22 @@
 	let violationCount = $state(0);
 	let secondsLeft = $state(0);
 	let isExamActive = $state(false);
-	let iframeFocused = $state(false);
-	let shortcutWarning = $state('');
+	let noticeMessage = $state('');
+	/** @type {'info' | 'warn' | 'danger'} */
+	let noticeLevel = $state('warn');
 	/** @type {ReturnType<typeof setTimeout> | null} */
-	let shortcutWarningTimer = null;
+	let noticeTimer = null;
 	/** @type {any} */
 	let wakeLock = null;
 	/** @type {ReturnType<typeof setInterval> | null} */
 	let timerInterval = null;
+	/** Epoch ms when the exam timer hits zero. */
+	let examDeadline = 0;
+	let timeUpNotified = false;
+	/** @type {ReturnType<typeof setTimeout> | null} */
+	let fullscreenRetryTimer = null;
+	/** @type {ReturnType<typeof createProctor> | null} */
+	let proctor = null;
 
 	// Modals
 	let showPinModal = $state(false);
@@ -47,6 +56,7 @@
 	let pinTarget = $state(null);
 	let showExitModal = $state(false);
 	let lockdown = $state(false);
+	let lockdownReason = $state('');
 	let showTeacherAuth = $state(false);
 	let showTeacherPanel = $state(false);
 
@@ -159,7 +169,10 @@
 		secondsLeft = Math.max(1, Number(exam.duration) || 0) * 60;
 		isExamActive = true;
 		step = 'exam';
+		lockdown = false;
+		lockdownReason = '';
 
+		proctor?.arm();
 		requestFullScreen();
 		lockKeyboard();
 		requestWakeLock();
@@ -168,14 +181,25 @@
 
 	function startTimer() {
 		clearTimer();
-		timerInterval = setInterval(() => {
-			if (secondsLeft <= 0) {
-				clearTimer();
-				alert('Waktu ujian telah habis! Silakan kirimkan jawaban Google Form Anda.');
-				return;
-			}
-			secondsLeft -= 1;
-		}, 1000);
+		examDeadline = Date.now() + Math.max(0, secondsLeft) * 1000;
+		timeUpNotified = false;
+		timerInterval = setInterval(syncTimer, 1000);
+		syncTimer();
+	}
+
+	/**
+	 * Recompute from the absolute deadline so a backgrounded phone cannot
+	 * freeze the timer (setInterval is throttled while hidden).
+	 */
+	function syncTimer() {
+		if (!isExamActive) return;
+		secondsLeft = Math.max(0, Math.ceil((examDeadline - Date.now()) / 1000));
+
+		if (secondsLeft <= 0 && !timeUpNotified) {
+			timeUpNotified = true;
+			clearTimer();
+			showNotice('Waktu ujian telah habis. Silakan kirimkan jawaban Google Form Anda.', 'danger');
+		}
 	}
 
 	function clearTimer() {
@@ -245,16 +269,19 @@
 
 	function exitExamSession() {
 		isExamActive = false;
+		proctor?.disarm();
 		clearTimer();
+		examDeadline = 0;
+		timeUpNotified = false;
 		secondsLeft = 0;
 		violationCount = 0;
 		activeExam = null;
 		examUrl = '';
-		iframeFocused = false;
 		lockdown = false;
+		lockdownReason = '';
 		step = 'select';
 		releaseLocks();
-		alert('Anda berhasil keluar dari sesi ujian.');
+		showNotice('Anda berhasil keluar dari sesi ujian.', 'info');
 	}
 
 	/** @param {string} pin */
@@ -276,12 +303,28 @@
 			body: JSON.stringify({ pin })
 		});
 		lockdown = false;
+		lockdownReason = '';
+		proctor?.resetStrikes();
 		requestFullScreen();
 		lockKeyboard();
 	}
 
-	/** @param {string} type */
-	function recordViolation(type) {
+	/**
+	 * @param {string} message
+	 * @param {'info' | 'warn' | 'danger'} [level]
+	 */
+	function showNotice(message, level = 'warn') {
+		noticeMessage = message;
+		noticeLevel = level;
+		if (noticeTimer) clearTimeout(noticeTimer);
+		noticeTimer = setTimeout(() => {
+			noticeMessage = '';
+			noticeTimer = null;
+		}, 4000);
+	}
+
+	/** @param {string} reason */
+	function onViolation(reason) {
 		violationCount += 1;
 		if (!student.name) return;
 
@@ -292,101 +335,68 @@
 				studentName: student.name,
 				nisn: student.nisn,
 				subject: activeExam ? activeExam.subject : '-',
-				violationType: type,
+				violationType: reason,
 				totalViolations: violationCount
 			})
 		}).catch((error) => console.error('[examshield] Gagal menyimpan pelanggaran:', error));
 	}
 
-	function triggerLockdown() {
+	/** @param {string} reason */
+	function onLockdown(reason) {
+		lockdownReason = reason;
 		lockdown = true;
 	}
 
-	function handleBlur() {
-		if (!isExamActive || iframeFocused) return;
-		recordViolation('Berpindah Tab / Aplikasi / Alt+Tab');
-		triggerLockdown();
+	function onResume() {
+		// Catch the timer up after the phone was backgrounded, and re-acquire
+		// the wake lock (the OS releases it while the page is hidden).
+		syncTimer();
+		requestWakeLock();
 	}
 
-	function handleVisibility() {
-		if (isExamActive && document.hidden) {
-			recordViolation('Membuka Tab Baru / Beralih Aplikasi');
-			triggerLockdown();
+	function retryFullscreenSoon() {
+		if (fullscreenRetryTimer) clearTimeout(fullscreenRetryTimer);
+		fullscreenRetryTimer = setTimeout(() => {
+			fullscreenRetryTimer = null;
+			if (isExamActive && !document.fullscreenElement) requestFullScreen();
+		}, 300);
+	}
+
+	/** Best-effort log when the page is closed or navigated away on a phone. */
+	function sendExitBeacon() {
+		if (!student.name) return;
+
+		const body = JSON.stringify({
+			studentName: student.name,
+			nisn: student.nisn,
+			subject: activeExam ? activeExam.subject : '-',
+			violationType: 'Keluar dari halaman ujian (pindah aplikasi / menutup tab)',
+			totalViolations: violationCount + 1
+		});
+
+		try {
+			navigator.sendBeacon('/api/logs', new Blob([body], { type: 'application/json' }));
+		} catch (error) {
+			console.error('[examshield] Gagal mengirim log keluar halaman:', error);
 		}
-	}
-
-	function handleFullscreenChange() {
-		if (isExamActive && !document.fullscreenElement) {
-			recordViolation('Keluar dari Layar Penuh (Fullscreen)');
-			triggerLockdown();
-		}
-	}
-
-	/** @param {KeyboardEvent} event */
-	function handleKeydown(event) {
-		// Teachers need normal browser shortcuts while managing exams.
-		if (isTeacher) return;
-
-		const key = event.key;
-		const lower = key.toLowerCase();
-		const devtoolsShortcut =
-			key === 'F12' ||
-			(event.ctrlKey && lower === 'u') ||
-			(event.ctrlKey &&
-				event.shiftKey &&
-				['i', 'j', 'c', 'k', 'escape', 'delete', 'backspace', 'n', 'p', 't'].includes(lower)) ||
-			(event.metaKey && event.altKey && ['i', 'j', 'c'].includes(lower));
-
-		const examShortcut =
-			isExamActive &&
-			(key === 'Alt' ||
-				key === 'Meta' ||
-				key === 'Tab' ||
-				(event.altKey && key === 'Tab') ||
-				(event.ctrlKey && ['c', 'v', 'a', 's', 'p'].includes(lower)));
-
-		if (!devtoolsShortcut && !examShortcut) return;
-
-		event.preventDefault();
-		event.stopPropagation();
-
-		if (isExamActive) {
-			recordViolation(`Menekan Tombol Pintas Terlarang (${key})`);
-			triggerLockdown();
-			return;
-		}
-
-		const label = devtoolsShortcut
-			? key === 'F12'
-				? 'F12'
-				: `${event.ctrlKey ? 'Ctrl+' : ''}${event.shiftKey ? 'Shift+' : ''}${key === 'Escape' ? 'Esc' : key === 'Delete' ? 'Del' : key}`
-			: key;
-		shortcutWarning = `Shortcut ${label} diblokir.`;
-		if (shortcutWarningTimer) clearTimeout(shortcutWarningTimer);
-		shortcutWarningTimer = setTimeout(() => {
-			shortcutWarning = '';
-		}, 2500);
-	}
-
-	/** @param {Event} event */
-	function preventContextMenu(event) {
-		event.preventDefault();
 	}
 
 	onMount(() => {
-		document.addEventListener('contextmenu', preventContextMenu);
-		window.addEventListener('blur', handleBlur);
-		document.addEventListener('visibilitychange', handleVisibility);
-		document.addEventListener('fullscreenchange', handleFullscreenChange);
-		window.addEventListener('keydown', handleKeydown, true);
+		proctor = createProctor({
+			onViolation,
+			onNotice: showNotice,
+			onLockdown,
+			onResume,
+			onFullscreenLost: retryFullscreenSoon,
+			onPageLeave: sendExitBeacon
+		});
+		proctor.start();
 
 		return () => {
-			document.removeEventListener('contextmenu', preventContextMenu);
-			window.removeEventListener('blur', handleBlur);
-			document.removeEventListener('visibilitychange', handleVisibility);
-			document.removeEventListener('fullscreenchange', handleFullscreenChange);
-			window.removeEventListener('keydown', handleKeydown, true);
-			if (shortcutWarningTimer) clearTimeout(shortcutWarningTimer);
+			proctor?.stop();
+			proctor = null;
+			if (noticeTimer) clearTimeout(noticeTimer);
+			if (fullscreenRetryTimer) clearTimeout(fullscreenRetryTimer);
 			clearTimer();
 			releaseLocks();
 		};
@@ -523,11 +533,6 @@
 		URL.revokeObjectURL(downloadUrl);
 	}
 
-	/** @param {boolean} focused */
-	function handleIframeFocusChange(focused) {
-		iframeFocused = focused;
-	}
-
 	async function handleTeacherLogout() {
 		await api('/api/logout', {
 			method: 'POST',
@@ -562,18 +567,28 @@
 				{violationCount}
 				{timerDisplay}
 				onExit={() => (showExitModal = true)}
-				onIframeFocusChange={handleIframeFocusChange}
+				onRequestFullscreen={requestFullScreen}
 			/>
 		{/if}
 	</main>
 </div>
 
-{#if shortcutWarning}
+{#if noticeMessage}
 	<div
-		class="fixed bottom-5 left-1/2 z-[80] -translate-x-1/2 rounded-lg bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white shadow-xl"
+		class="fixed bottom-5 left-1/2 z-[80] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 rounded-lg px-4 py-2.5 text-sm font-semibold text-white shadow-xl {noticeLevel === 'danger'
+			? 'bg-rose-700'
+			: noticeLevel === 'info'
+				? 'bg-slate-700'
+				: 'bg-amber-600'}"
 		role="alert"
 	>
-		<i class="fa-solid fa-ban mr-2"></i>{shortcutWarning}
+		<i
+			class="fas {noticeLevel === 'danger'
+				? 'fa-triangle-exclamation'
+				: noticeLevel === 'info'
+					? 'fa-circle-info'
+					: 'fa-ban'} mr-2"
+		></i>{noticeMessage}
 	</div>
 {/if}
 
@@ -590,7 +605,7 @@
 	onsubmit={confirmExitExam}
 />
 
-<LockdownOverlay open={lockdown} onUnlock={unlockExam} />
+<LockdownOverlay open={lockdown} reason={lockdownReason} onUnlock={unlockExam} />
 
 <TeacherAuthModal
 	open={showTeacherAuth}
