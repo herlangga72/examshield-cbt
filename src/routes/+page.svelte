@@ -12,6 +12,14 @@
 	import { createProctor } from '#lib/proctoring.js';
 	import { formatDuration, secondsRemaining } from '#lib/exam-timer.js';
 	import { EXAM_POLICY } from '#lib/exam-policy.js';
+	import {
+		SESSION_PHASE,
+		canTransition,
+		isActivePhase,
+		isEndedPhase,
+		isLockedPhase,
+		stepForPhase
+	} from '#lib/session-phase.js';
 
 	let { data } = $props();
 
@@ -26,8 +34,12 @@
 	let exams = $state(data.exams);
 
 	let student = $state({ name: '', nisn: '' });
-	/** @type {'login' | 'select' | 'exam'} */
-	let step = $state('login');
+	/** @type {import('#lib/session-phase.js').SessionPhase} */
+	let phase = $state(SESSION_PHASE.LOGIN);
+	const step = $derived(stepForPhase(phase));
+	const isExamActive = $derived(isActivePhase(phase));
+	const lockdown = $derived(isLockedPhase(phase));
+	const ended = $derived(isEndedPhase(phase));
 
 	/** @type {PublicExam | null} */
 	let activeExam = $state(null);
@@ -35,7 +47,6 @@
 	let violationCount = $state(0);
 	let secondsLeft = $state(0);
 	let extensionCount = $state(0);
-	let isExamActive = $state(false);
 	let noticeMessage = $state('');
 	/** @type {'info' | 'warn' | 'danger'} */
 	let noticeLevel = $state('warn');
@@ -63,15 +74,25 @@
 	/** @type {PublicExam | null} */
 	let pinTarget = $state(null);
 	let showExitModal = $state(false);
-	let lockdown = $state(false);
 	let lockdownReason = $state('');
-	let ended = $state(false);
 	let endedTitle = $state('SESI UJIAN BERAKHIR');
 	let endedReason = $state('');
 	let endedAllowForm = $state(false);
 	/** @type {ReturnType<typeof setInterval> | null} */
 	let heartbeatInterval = null;
 	let heartbeatBusy = false;
+
+	/**
+	 * @param {import('#lib/session-phase.js').SessionPhase} next
+	 */
+	function setPhase(next) {
+		if (!canTransition(phase, next)) {
+			console.warn(`[examshield] Transisi fase tidak valid: ${phase} -> ${next}`);
+			return false;
+		}
+		phase = next;
+		return true;
+	}
 
 	let timerDisplay = $derived(
 		isExamActive && secondsLeft <= 0 ? 'WAKTU HABIS' : formatDuration(secondsLeft)
@@ -176,13 +197,13 @@
 	/** @param {{ name: string, nisn: string }} identity */
 	function handleStudentLogin(identity) {
 		student = identity;
-		step = 'select';
+		setPhase(SESSION_PHASE.SELECT);
 		refreshPublicExams();
 	}
 
 	function logoutStudent() {
 		student = { name: '', nisn: '' };
-		step = 'login';
+		setPhase(SESSION_PHASE.LOGIN);
 	}
 
 	/** @param {PublicExam} exam */
@@ -223,14 +244,11 @@
 		violationCount = Number(payload.attempt.violations) || 0;
 		extensionCount = Number(payload.attempt.extensionCount) || 0;
 		secondsLeft = Math.max(0, Number(payload.attempt.remainingSeconds) || 0);
-		isExamActive = true;
-		step = 'exam';
-		lockdown = false;
 		lockdownReason = '';
-		ended = false;
 		endedTitle = 'SESI UJIAN BERAKHIR';
 		endedReason = '';
 		endedAllowForm = false;
+		if (!setPhase(SESSION_PHASE.RUNNING)) return;
 
 		storeAttempt(payload.attempt);
 		const strikes = Number(payload.attempt.strikes) || 0;
@@ -244,7 +262,7 @@
 		// A page reload must not clear a lockdown that the server already earned.
 		if (strikes >= EXAM_POLICY.strikesBeforeLockdown) {
 			lockdownReason = `Batas pelanggaran tercapai (${strikes}/${EXAM_POLICY.strikesBeforeLockdown}). Minta guru membuka kunci.`;
-			lockdown = true;
+			setPhase(SESSION_PHASE.LOCKED);
 			proctor?.suspend();
 		}
 	}
@@ -376,14 +394,12 @@
 		reason,
 		allowForm = false
 	}) {
-		if (ended) return;
+		if (phase === SESSION_PHASE.ENDED) return;
 
 		endedTitle = title;
 		endedReason = reason;
 		endedAllowForm = allowForm && Boolean(examUrl);
-		ended = true;
-		isExamActive = false;
-		lockdown = false;
+		if (!setPhase(SESSION_PHASE.ENDED)) return;
 		lockdownReason = '';
 
 		proctor?.disarm();
@@ -416,7 +432,6 @@
 	}
 
 	function leaveEndedExam() {
-		ended = false;
 		endedTitle = 'SESI UJIAN BERAKHIR';
 		endedReason = '';
 		endedAllowForm = false;
@@ -427,7 +442,7 @@
 		extensionCount = 0;
 		examDeadline = 0;
 		timeUpNotified = false;
-		step = 'select';
+		setPhase(SESSION_PHASE.SELECT);
 		showNotice('Anda telah keluar dari sesi ujian.', 'info');
 		void refreshPublicExams();
 	}
@@ -493,8 +508,6 @@
 	function exitExamSession() {
 		clearStoredAttempt();
 		attemptId = '';
-		isExamActive = false;
-		ended = false;
 		endedTitle = 'SESI UJIAN BERAKHIR';
 		endedReason = '';
 		endedAllowForm = false;
@@ -507,9 +520,8 @@
 		violationCount = 0;
 		activeExam = null;
 		examUrl = '';
-		lockdown = false;
 		lockdownReason = '';
-		step = 'select';
+		setPhase(SESSION_PHASE.SELECT);
 		releaseLocks();
 		showNotice('Anda berhasil keluar dari sesi ujian.', 'info');
 	}
@@ -534,8 +546,8 @@
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({ pin, clientId: getClientId() })
 		});
-		lockdown = false;
 		lockdownReason = '';
+		setPhase(SESSION_PHASE.RUNNING);
 		proctor?.resume();
 		proctor?.resetStrikes();
 		requestFullScreen();
@@ -578,8 +590,9 @@
 
 	/** @param {string} reason */
 	function onLockdown(reason) {
+		if (phase !== SESSION_PHASE.RUNNING) return;
 		lockdownReason = reason;
-		lockdown = true;
+		setPhase(SESSION_PHASE.LOCKED);
 		// While the overlay is up, a student tapping Back or switching apps must
 		// not keep incrementing strikes or spamming the log.
 		proctor?.suspend();
@@ -681,10 +694,14 @@
 	<title>ExamShield - CBT Portal</title>
 </svelte:head>
 
-<div class="bg-slate-100 min-h-[100dvh] text-slate-800 flex flex-col font-sans overflow-x-hidden">
+<div
+	class="bg-slate-100 text-slate-800 flex flex-col font-sans overflow-x-hidden {step === 'exam'
+		? 'h-[100dvh] overflow-hidden'
+		: 'min-h-[100dvh]'}"
+>
 	<Header {student} isTeacher={data.isTeacher} onOpenTeacher={() => goto('/teacher')} />
 
-	<main class="flex-grow flex flex-col p-4 md:p-6 max-w-7xl mx-auto w-full relative">
+	<main class="flex-1 flex flex-col p-4 md:p-6 max-w-7xl mx-auto w-full relative min-h-0">
 		{#if step === 'login'}
 			<section class="w-full max-w-md mx-auto mb-3" aria-label="Pilih jenis akses">
 				<p class="text-center text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-2">

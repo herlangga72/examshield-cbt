@@ -19,11 +19,13 @@ Portal CBT dengan SvelteKit SSR, Firebase/Firestore, multi akun guru, password A
 - URL form baru dikirim ke browser setelah PIN ujian benar. HTML SSR tidak memuat URL maupun PIN.
 - Ruang kerja guru di `/teacher` berupa halaman penuh, bukan popup: ringkasan, jadwal ujian, pengawasan langsung, rekap pelanggaran dengan filter/ekspor CSV, dan pengaturan.
 - Sesi ujian dikelola server. Satu siswa hanya bisa aktif di satu perangkat, batas waktu memakai jam server, dan memuat ulang halaman tercatat sebagai pelanggaran.
+- State halaman siswa memakai fase eksplisit `login -> select -> running -> locked -> ended`, sehingga kombinasi seperti "selesai tetapi masih berjalan" tidak bisa terjadi.
 - Jadwal ujian, sesi ujian, log pelanggaran, akun, dan pengaturan disimpan di Firestore. Untuk development tanpa Firebase, tersedia fallback JSON lokal.
 - Webhook Google Sheets dikirim dari server, jadi tidak terkena CORS.
 - Anti-cheat ramah HP: deteksi pindah aplikasi/tab, tombol Back, dan keluar halaman. Layar penuh, blur, dan pintasan hanya memberi peringatan, bukan langsung mengunci. Timer berjalan dari deadline absolut sehingga tidak tertambah saat aplikasi di-background.
 - Endpoint login, PIN ujian, dan PIN keluar dibatasi laju (rate limit) untuk mencegah tebak PIN/password.
 - Tampilan dioptimalkan untuk HP: header ringkas, tombol minimal 44px, kartu jadwal/rekap di ruang kerja guru, tinggi layar memakai `100dvh`, dan input 16px agar iOS tidak auto-zoom.
+- Layout ujian memakai rantai flex-height eksplisit, sehingga iframe Google Form mengisi sisa tinggi layar di HP maupun laptop.
 
 ## Menjalankan
 
@@ -199,6 +201,12 @@ tercatat di rekap dengan kategori **Tambah Waktu**. Siswa yang masih
 mengerjakan akan menerima waktu baru lewat heartbeat. Sesi yang sudah
 `expired` akan aktif kembali jika guru menambah waktu, sehingga siswa bisa
 masuk lagi dengan PIN ujian.
+
+## State dan maintainability
+
+- Fase sesi siswa didefinisikan di `src/lib/session-phase.js`. Perpindahan fase divalidasi dengan `canTransition`, dan fase turunan (`step`, `lockdown`, `ended`) dihitung dari satu sumber kebenaran.
+- `npm run check` menjalankan `svelte-check` lalu `scripts/check-globals.mjs`. Skrip ini menolak assignment ke variabel yang tidak dideklarasikan, sehingga tidak ada global implisit yang lolos.
+- Tidak ada state modul global yang tidak disengaja. State server yang memang global (misalnya rate-limit buckets) dideklarasikan eksplisit di modulnya masing-masing.
 
 Batasan web: screenshot, screen recording, dan aplikasi di split-screen tidak
 dapat dideteksi dari browser.

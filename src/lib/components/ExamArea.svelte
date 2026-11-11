@@ -31,10 +31,10 @@
 	let iframeUrl = $derived(embedUrl(url));
 </script>
 
-<section id="stepExamArea" class="flex flex-col h-full flex-grow space-y-3">
+<section id="stepExamArea" class="flex flex-col flex-1 min-h-0 space-y-3">
 	<!-- Status Bar Ujian -->
 	<div
-		class="bg-slate-900 text-white p-2.5 sm:p-3 rounded-lg flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between shadow-md"
+		class="shrink-0 bg-slate-900 text-white p-2.5 sm:p-3 rounded-lg flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between shadow-md"
 	>
 		<div class="flex items-center gap-2 min-w-0">
 			<span
@@ -85,14 +85,14 @@
 
 	<!-- Iframe Form Container -->
 	<div
-		class="relative flex-grow bg-white rounded-xl shadow-lg overflow-hidden border border-slate-300 min-h-[calc(100dvh-16rem)] sm:min-h-[550px]"
+		class="relative flex-1 min-h-[240px] bg-white rounded-xl shadow-lg overflow-hidden border border-slate-300"
 	>
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<iframe
 			id="examIframe"
 			title="Lembar soal ujian"
 			src={iframeUrl}
-			class="w-full h-full min-h-[calc(100dvh-16rem)] sm:min-h-[550px] border-none"
+			class="absolute inset-0 w-full h-full border-none"
 			allow="autoplay"
 		></iframe>
 	</div>
