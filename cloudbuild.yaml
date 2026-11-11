@@ -3,7 +3,7 @@ substitutions:
   _REPO_URL: ''
   _REGION: asia-southeast2
   _SERVICE: examshield
-  _IMAGE: asia-southeast2-docker.pkg.dev/examshield-cbt-2026/examshield/app:$BUILD_ID
+  _IMAGE: asia-southeast2-docker.pkg.dev/examshield-cbt-2026/examshield/app
 
 availableSecrets:
   secretManager:
@@ -41,14 +41,22 @@ steps:
     args:
       - build
       - --tag
-      - ${_IMAGE}
+      - ${_IMAGE}:$BUILD_ID
+      - --tag
+      - ${_IMAGE}:latest
       - ${_SRC}
 
   - id: push
     name: gcr.io/cloud-builders/docker
     args:
       - push
-      - ${_IMAGE}
+      - ${_IMAGE}:$BUILD_ID
+
+  - id: push-latest
+    name: gcr.io/cloud-builders/docker
+    args:
+      - push
+      - ${_IMAGE}:latest
 
   - id: deploy-cloud-run
     name: gcr.io/cloud-builders/gcloud
@@ -58,7 +66,7 @@ steps:
       - |
         set -euo pipefail
         gcloud run deploy ${_SERVICE} \
-          --image=${_IMAGE} \
+          --image=${_IMAGE}:$BUILD_ID \
           --project=$PROJECT_ID \
           --region=${_REGION} \
           --platform=managed \
