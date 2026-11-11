@@ -214,6 +214,54 @@ export function createFirestoreDatabase(config) {
 			}));
 		},
 
+		async listAttempts() {
+			const snapshot = await db.collection('attempts').orderBy('createdAt', 'desc').get();
+			return snapshot.docs.map((/** @type {any} */ doc) => ({
+				id: doc.id,
+				...(doc.data() || {})
+			}));
+		},
+
+		/** @param {string} id */
+		async findAttempt(id) {
+			const snap = await db.collection('attempts').doc(id).get();
+			return snap.exists ? { id: snap.id, ...(snap.data() || {}) } : null;
+		},
+
+		/** @param {string} nisn */
+		async findAttemptsByNisn(nisn) {
+			const snapshot = await db.collection('attempts').where('nisn', '==', nisn).get();
+			return snapshot.docs.map((/** @type {any} */ doc) => ({
+				id: doc.id,
+				...(doc.data() || {})
+			}));
+		},
+
+		/** @param {any} attempt */
+		async createAttempt(attempt) {
+			await db.collection('attempts').doc(attempt.id).set(attempt);
+			return { ...attempt };
+		},
+
+		/**
+		 * @param {string} id
+		 * @param {(current: any) => any} mutator
+		 */
+		async mutateAttempt(id, mutator) {
+			const ref = db.collection('attempts').doc(id);
+			return db.runTransaction(async (/** @type {any} */ tx) => {
+				const snap = await tx.get(ref);
+				if (!snap.exists) return null;
+
+				const current = { id: snap.id, ...(snap.data() || {}) };
+				const patch = mutator(current);
+				if (!patch) return current;
+
+				tx.set(ref, patch, { merge: true });
+				return { ...current, ...patch };
+			});
+		},
+
 		/** @param {any} log */
 		async createLog(log) {
 			const ref = db.collection('logs').doc();

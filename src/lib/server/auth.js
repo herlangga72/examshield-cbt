@@ -123,3 +123,12 @@ export function clearSessionCookie(cookies) {
 export function verifyExitPin(pin) {
 	return safeEqual(pin, exitPin());
 }
+
+/**
+ * Timing-safe comparison for exam PINs.
+ * @param {string} pin
+ * @param {string} expected
+ */
+export function verifyPin(pin, expected) {
+	return safeEqual(pin, String(expected ?? ''));
+}

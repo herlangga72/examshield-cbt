@@ -1,5 +1,6 @@
 <script>
 	import { onMount } from 'svelte';
+	import { goto } from '$app/navigation';
 	import Header from '#lib/components/Header.svelte';
 	import StudentLogin from '#lib/components/StudentLogin.svelte';
 	import ExamSelect from '#lib/components/ExamSelect.svelte';
@@ -7,22 +8,21 @@
 	import EnterPinModal from '#lib/components/EnterPinModal.svelte';
 	import ExitExamModal from '#lib/components/ExitExamModal.svelte';
 	import LockdownOverlay from '#lib/components/LockdownOverlay.svelte';
-	import TeacherAuthModal from '#lib/components/TeacherAuthModal.svelte';
-	import TeacherPanel from '#lib/components/TeacherPanel.svelte';
 	import { createProctor } from '#lib/proctoring.js';
 	import { formatDuration, secondsRemaining } from '#lib/exam-timer.js';
+	import { EXAM_POLICY } from '#lib/exam-policy.js';
 
 	let { data } = $props();
 
 	/** @typedef {{ id:string, subject:string, date:string, startTime:string, endTime:string, duration:number, hasForm?:boolean }} PublicExam */
+	/** @typedef {{ id:string, examId:string, studentName:string, nisn:string, remainingSeconds:number, violations:number, strikes:number }} ClientAttempt */
+
+	const CLIENT_KEY = 'examshield:clientId';
+	const ATTEMPT_KEY = 'examshield:attempt';
 
 	/** @type {PublicExam[]} */
 	// svelte-ignore state_referenced_locally
 	let exams = $state(data.exams);
-	// svelte-ignore state_referenced_locally
-	let isTeacher = $state(data.isTeacher);
-	// svelte-ignore state_referenced_locally
-	let currentUser = $state(data.user);
 
 	let student = $state({ name: '', nisn: '' });
 	/** @type {'login' | 'select' | 'exam'} */
@@ -51,6 +51,11 @@
 	/** @type {ReturnType<typeof createProctor> | null} */
 	let proctor = null;
 
+	/** @type {string} */
+	let clientId = '';
+	/** @type {string} */
+	let attemptId = '';
+
 	// Modals
 	let showPinModal = $state(false);
 	/** @type {PublicExam | null} */
@@ -58,16 +63,6 @@
 	let showExitModal = $state(false);
 	let lockdown = $state(false);
 	let lockdownReason = $state('');
-	let showTeacherAuth = $state(false);
-	let showTeacherPanel = $state(false);
-
-	// Teacher panel data
-	/** @type {any[]} */
-	let teacherExams = $state([]);
-	/** @type {any[]} */
-	let teacherLogs = $state([]);
-	let webhookUrl = $state('');
-	let panelLoading = $state(false);
 
 	let timerDisplay = $derived(
 		isExamActive && secondsLeft <= 0 ? 'WAKTU HABIS' : formatDuration(secondsLeft)
@@ -85,9 +80,63 @@
 			const error = new Error(payload.message || 'Terjadi kesalahan pada server.');
 			// @ts-ignore custom status for callers
 			error.status = response.status;
+			// @ts-ignore custom code for callers
+			error.code = payload.code;
 			throw error;
 		}
 		return payload;
+	}
+
+	/**
+	 * Stable per-device id. It prevents a second device from taking over an
+	 * active attempt without a teacher ending the first one.
+	 */
+	function getClientId() {
+		if (clientId) return clientId;
+		try {
+			const saved = localStorage.getItem(CLIENT_KEY);
+			if (saved && saved.length >= 8) {
+				clientId = saved;
+			} else {
+				clientId = crypto.randomUUID();
+				localStorage.setItem(CLIENT_KEY, clientId);
+			}
+		} catch {
+			clientId = crypto.randomUUID();
+		}
+		return clientId;
+	}
+
+	/** @param {ClientAttempt} attempt */
+	function storeAttempt(attempt) {
+		try {
+			localStorage.setItem(
+				ATTEMPT_KEY,
+				JSON.stringify({ id: attempt.id, examId: attempt.examId })
+			);
+		} catch {
+			// Private mode can reject storage. The exam still works for this page.
+		}
+	}
+
+	/** @returns {{ id?: string, examId?: string } | null} */
+	function readStoredAttempt() {
+		try {
+			const raw = localStorage.getItem(ATTEMPT_KEY);
+			if (!raw) return null;
+			const parsed = JSON.parse(raw);
+			return parsed && typeof parsed.id === 'string' ? parsed : null;
+		} catch {
+			return null;
+		}
+	}
+
+	function clearStoredAttempt() {
+		try {
+			localStorage.removeItem(ATTEMPT_KEY);
+		} catch {
+			// ignore
+		}
 	}
 
 	/**
@@ -141,32 +190,48 @@
 		const payload = await api(`/api/exams/${encodeURIComponent(exam.id)}/unlock`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ pin })
+			body: JSON.stringify({
+				pin,
+				studentName: student.name,
+				nisn: student.nisn,
+				clientId: getClientId()
+			})
 		});
 
 		showPinModal = false;
-		startExam(exam, payload.url);
+		startExam(payload.exam ?? exam, payload);
 	}
 
 	/**
+	 * Start or restore an exam from a server attempt payload.
 	 * @param {PublicExam} exam
-	 * @param {string} url
+	 * @param {any} payload
 	 */
-	function startExam(exam, url) {
+	function startExam(exam, payload) {
 		activeExam = exam;
-		examUrl = url;
-		violationCount = 0;
-		secondsLeft = Math.max(1, Number(exam.duration) || 0) * 60;
+		examUrl = payload.url || '';
+		attemptId = payload.attempt.id;
+		violationCount = Number(payload.attempt.violations) || 0;
+		secondsLeft = Math.max(0, Number(payload.attempt.remainingSeconds) || 0);
 		isExamActive = true;
 		step = 'exam';
 		lockdown = false;
 		lockdownReason = '';
 
-		proctor?.arm();
+		storeAttempt(payload.attempt);
+		const strikes = Number(payload.attempt.strikes) || 0;
+		proctor?.arm(strikes);
 		requestFullScreen();
 		lockKeyboard();
 		requestWakeLock();
 		startTimer();
+
+		// A page reload must not clear a lockdown that the server already earned.
+		if (strikes >= EXAM_POLICY.strikesBeforeLockdown) {
+			lockdownReason = `Batas pelanggaran tercapai (${strikes}/${EXAM_POLICY.strikesBeforeLockdown}). Minta guru membuka kunci.`;
+			lockdown = true;
+			proctor?.suspend();
+		}
 	}
 
 	function startTimer() {
@@ -178,8 +243,8 @@
 	}
 
 	/**
-	 * Recompute from the absolute deadline so a backgrounded phone cannot
-	 * freeze the timer (setInterval is throttled while hidden).
+	 * Recompute from the absolute server deadline so a backgrounded phone
+	 * cannot freeze the timer (setInterval is throttled while hidden).
 	 */
 	function syncTimer() {
 		if (!isExamActive) return;
@@ -258,6 +323,8 @@
 	}
 
 	function exitExamSession() {
+		clearStoredAttempt();
+		attemptId = '';
 		isExamActive = false;
 		proctor?.disarm();
 		clearTimer();
@@ -276,21 +343,23 @@
 
 	/** @param {string} pin */
 	async function confirmExitExam(pin) {
-		await api('/api/exit', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ pin })
-		});
+		if (attemptId) {
+			await api(`/api/attempts/${encodeURIComponent(attemptId)}/exit`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ pin, clientId: getClientId() })
+			});
+		}
 		showExitModal = false;
 		exitExamSession();
 	}
 
 	/** @param {string} pin */
 	async function unlockExam(pin) {
-		await api('/api/exit', {
+		await api(`/api/attempts/${encodeURIComponent(attemptId)}/unlock`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ pin })
+			body: JSON.stringify({ pin, clientId: getClientId() })
 		});
 		lockdown = false;
 		lockdownReason = '';
@@ -317,19 +386,21 @@
 	/** @param {string} reason */
 	function onViolation(reason) {
 		violationCount += 1;
-		if (!student.name) return;
+		if (!attemptId) return;
 
-		fetch('/api/logs', {
+		fetch(`/api/attempts/${encodeURIComponent(attemptId)}/violations`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({
-				studentName: student.name,
-				nisn: student.nisn,
-				subject: activeExam ? activeExam.subject : '-',
-				violationType: reason,
-				totalViolations: violationCount
+			body: JSON.stringify({ clientId: getClientId(), reason })
+		})
+			.then(async (response) => {
+				const payload = await response.json().catch(() => ({}));
+				if (typeof payload.violations === 'number') violationCount = payload.violations;
+				if (payload.expired || response.status === 409) {
+					showNotice('Sesi ujian sudah berakhir. Silakan keluar dengan PIN guru.', 'danger');
+				}
 			})
-		}).catch((error) => console.error('[examshield] Gagal menyimpan pelanggaran:', error));
+			.catch((error) => console.error('[examshield] Gagal menyimpan pelanggaran:', error));
 	}
 
 	/** @param {string} reason */
@@ -358,20 +429,50 @@
 
 	/** Best-effort log when the page is closed or navigated away on a phone. */
 	function sendExitBeacon() {
-		if (!student.name) return;
+		if (!attemptId) return;
 
 		const body = JSON.stringify({
-			studentName: student.name,
-			nisn: student.nisn,
-			subject: activeExam ? activeExam.subject : '-',
-			violationType: 'Keluar dari halaman ujian (pindah aplikasi / menutup tab)',
-			totalViolations: violationCount + 1
+			clientId: getClientId(),
+			reason: 'Keluar dari halaman ujian (pindah aplikasi / menutup tab)'
 		});
 
 		try {
-			navigator.sendBeacon('/api/logs', new Blob([body], { type: 'application/json' }));
+			navigator.sendBeacon(
+				`/api/attempts/${encodeURIComponent(attemptId)}/violations`,
+				new Blob([body], { type: 'application/json' })
+			);
 		} catch (error) {
 			console.error('[examshield] Gagal mengirim log keluar halaman:', error);
+		}
+	}
+
+	/**
+	 * Restore an active server attempt after a reload. The server deadline and
+	 * strike count are authoritative, so refreshing does not reset anything.
+	 */
+	async function tryResumeAttempt() {
+		const saved = readStoredAttempt();
+		if (!saved?.id) return;
+
+		try {
+			const payload = await api(`/api/attempts/${encodeURIComponent(saved.id)}/resume`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ clientId: getClientId() })
+			});
+
+			student = {
+				name: payload.attempt.studentName,
+				nisn: payload.attempt.nisn
+			};
+			startExam(payload.exam, payload);
+
+			if (payload.attempt.remainingSeconds <= 0) {
+				showNotice('Waktu ujian telah habis. Silakan kirimkan jawaban Google Form Anda.', 'danger');
+			}
+		} catch (error) {
+			clearStoredAttempt();
+			console.warn('[examshield] Sesi lama tidak dapat dilanjutkan:', error);
 		}
 	}
 
@@ -385,6 +486,7 @@
 			onPageLeave: sendExitBeacon
 		});
 		proctor.start();
+		void tryResumeAttempt();
 
 		return () => {
 			proctor?.stop();
@@ -395,159 +497,14 @@
 			releaseLocks();
 		};
 	});
-
-	// ---------------------------------------------------------------------
-	// Teacher mode
-	// ---------------------------------------------------------------------
-
-	async function openTeacher() {
-		if (isTeacher) {
-			await openTeacherPanel();
-		} else {
-			showTeacherAuth = true;
-		}
-	}
-
-	/** @param {{ username: string, password: string }} credentials */
-	async function handleTeacherLogin(credentials) {
-		const payload = await api('/api/login', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(credentials)
-		});
-		currentUser = payload.user;
-		isTeacher = true;
-		showTeacherAuth = false;
-		await openTeacherPanel();
-	}
-
-	async function openTeacherPanel() {
-		showTeacherPanel = true;
-		panelLoading = true;
-		try {
-			const [examsPayload, logsPayload, settingsPayload] = await Promise.all([
-				api('/api/exams'),
-				api('/api/logs'),
-				api('/api/settings')
-			]);
-			teacherExams = examsPayload.exams || [];
-			teacherLogs = logsPayload.logs || [];
-			webhookUrl = settingsPayload.settings?.webhookUrl || '';
-		} catch (error) {
-			// @ts-ignore custom status
-			if (error.status === 401) {
-				isTeacher = false;
-				currentUser = null;
-				showTeacherPanel = false;
-				showTeacherAuth = true;
-			} else {
-				alert(error instanceof Error ? error.message : 'Gagal memuat panel guru.');
-			}
-		} finally {
-			panelLoading = false;
-		}
-	}
-
-	/** @param {any} exam */
-	async function handleSaveExam(exam) {
-		const created = await api('/api/exams', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(exam)
-		});
-		teacherExams = [...teacherExams, created];
-		exams = teacherExams.map(publicShape);
-	}
-
-	/** @param {string} id */
-	async function handleDeleteExam(id) {
-		await api(`/api/exams/${encodeURIComponent(id)}`, {
-			method: 'DELETE',
-			headers: { 'Content-Type': 'application/json' }
-		});
-		teacherExams = teacherExams.filter((exam) => exam.id !== id);
-		exams = teacherExams.map(publicShape);
-	}
-
-	/** @param {string} id */
-	async function handleShufflePin(id) {
-		const payload = await api(`/api/exams/${encodeURIComponent(id)}/shuffle-pin`, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' }
-		});
-		teacherExams = teacherExams.map((exam) => (exam.id === id ? payload.exam : exam));
-		exams = teacherExams.map(publicShape);
-		return payload.exam;
-	}
-
-	async function handleShuffleAllPins() {
-		let updated = [...teacherExams];
-		for (const exam of teacherExams) {
-			const payload = await api(`/api/exams/${encodeURIComponent(exam.id)}/shuffle-pin`, {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' }
-			});
-			updated = updated.map((item) => (item.id === exam.id ? payload.exam : item));
-		}
-		teacherExams = updated;
-		exams = updated.map(publicShape);
-		return updated.length;
-	}
-
-	/** @param {string} url */
-	async function handleSaveWebhook(url) {
-		const payload = await api('/api/settings', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ webhookUrl: url })
-		});
-		webhookUrl = payload.settings?.webhookUrl || '';
-	}
-
-	function exportLogsToCSV() {
-		if (teacherLogs.length === 0) {
-			alert('Belum ada data pelanggaran untuk diunduh.');
-			return;
-		}
-
-		/** @param {unknown} value */
-		const quote = (value) => `"${String(value ?? '').replaceAll('"', '""')}"`;
-
-		let csv = 'Waktu,Nama Siswa,NISN,Mata Pelajaran,Jenis Pelanggaran,Total Pelanggaran\n';
-		for (const row of teacherLogs) {
-			csv += `${quote(row.timestamp)},${quote(row.studentName)},${quote(row.nisn)},${quote(row.subject)},${quote(row.violationType)},${quote(row.totalViolations)}\n`;
-		}
-
-		const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-		const downloadUrl = URL.createObjectURL(blob);
-		const link = document.createElement('a');
-		link.href = downloadUrl;
-		link.download = `Rekap_Pelanggaran_Ujian_${new Date().toISOString().slice(0, 10)}.csv`;
-		link.click();
-		URL.revokeObjectURL(downloadUrl);
-	}
-
-	async function handleTeacherLogout() {
-		await api('/api/logout', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: '{}'
-		});
-		isTeacher = false;
-		currentUser = null;
-		showTeacherPanel = false;
-		teacherExams = [];
-		teacherLogs = [];
-		webhookUrl = '';
-	}
 </script>
 
 <svelte:head>
-	<title>ExamShield - CBT Portal (Max-Lock Edition)</title>
+	<title>ExamShield - CBT Portal</title>
 </svelte:head>
 
 <div class="bg-slate-100 min-h-[100dvh] text-slate-800 flex flex-col font-sans overflow-x-hidden">
-	<Header {student} {isTeacher} onOpenTeacher={openTeacher} />
+	<Header {student} isTeacher={data.isTeacher} onOpenTeacher={() => goto('/teacher')} />
 
 	<main class="flex-grow flex flex-col p-4 md:p-6 max-w-7xl mx-auto w-full relative">
 		{#if step === 'login'}
@@ -600,26 +557,3 @@
 />
 
 <LockdownOverlay open={lockdown} reason={lockdownReason} onUnlock={unlockExam} />
-
-<TeacherAuthModal
-	open={showTeacherAuth}
-	onclose={() => (showTeacherAuth = false)}
-	onsubmit={handleTeacherLogin}
-/>
-
-<TeacherPanel
-	open={showTeacherPanel}
-	exams={teacherExams}
-	logs={teacherLogs}
-	{webhookUrl}
-	role={currentUser?.role ?? null}
-	loading={panelLoading}
-	onClose={() => (showTeacherPanel = false)}
-	onSaveExam={handleSaveExam}
-	onDeleteExam={handleDeleteExam}
-	onShufflePin={handleShufflePin}
-	onShuffleAllPins={handleShuffleAllPins}
-	onSaveWebhook={handleSaveWebhook}
-	onExportLogs={exportLogsToCSV}
-	onLogout={handleTeacherLogout}
-/>

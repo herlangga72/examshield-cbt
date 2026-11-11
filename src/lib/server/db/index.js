@@ -125,6 +125,30 @@ export async function listLogs() {
 	return (await getDatabase()).listLogs();
 }
 
+export async function listAttempts() {
+	return (await getDatabase()).listAttempts();
+}
+
+/** @param {string} id */
+export async function findAttempt(id) {
+	return (await getDatabase()).findAttempt(id);
+}
+
+/** @param {string} nisn */
+export async function findAttemptsByNisn(nisn) {
+	return (await getDatabase()).findAttemptsByNisn(nisn);
+}
+
+/** @param {any} attempt */
+export async function createAttempt(attempt) {
+	return (await getDatabase()).createAttempt(attempt);
+}
+
+/** @param {string} id @param {(current:any) => any} mutator */
+export async function mutateAttempt(id, mutator) {
+	return (await getDatabase()).mutateAttempt(id, mutator);
+}
+
 /** @param {any} log */
 export async function createLog(log) {
 	return (await getDatabase()).createLog(log);

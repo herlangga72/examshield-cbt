@@ -3,7 +3,8 @@ import { GOOGLE_FORM_URL } from '$app/env/private';
 import * as db from './db/index.js';
 
 /** @typedef {{ id:string, subject:string, date:string, startTime:string, endTime:string, duration:number, pin:string, url:string, usesGlobalUrl:boolean }} Exam */
-/** @typedef {{ timestamp:string, studentName:string, nisn:string, subject:string, violationType:string, totalViolations:number, createdAt?:string, id?:string }} ViolationLog */
+/** @typedef {{ timestamp:string, studentName:string, nisn:string, subject:string, violationType:string, totalViolations:number, createdAt?:string, id?:string, kind?:string, attemptId?:string, detail?:string }} ViolationLog */
+/** @typedef {{ id:string, examId:string, subject:string, studentName:string, nisn:string, clientId:string, status:'active'|'finished'|'expired', startedAt:string, deadline:number, violations:number, strikes:number, unlockCount:number, resumeCount:number, lastResumeAt:string, lastViolationAt?:string|null, lastViolationReason?:string|null, endedAt?:string|null, exitReason?:string|null, createdAt:string, updatedAt:string }} Attempt */
 /** @typedef {{ googleFormUrl:string, webhookUrl:string, initialized?:boolean, updatedAt?:string }} Settings */
 
 /**
@@ -70,10 +71,37 @@ export async function examUrl(exam) {
 	return resolveExamUrl(exam, settings);
 }
 
+/** @returns {Promise<ViolationLog[]>} */
 export async function listLogs() {
 	return db.listLogs();
 }
 
+/** @returns {Promise<Attempt[]>} */
+export async function listAttempts() {
+	return db.listAttempts();
+}
+
+/** @param {string} id @returns {Promise<Attempt|null>} */
+export async function findAttempt(id) {
+	return db.findAttempt(id);
+}
+
+/** @param {string} nisn @returns {Promise<Attempt[]>} */
+export async function findAttemptsByNisn(nisn) {
+	return db.findAttemptsByNisn(nisn);
+}
+
+/** @param {Attempt} attempt @returns {Promise<Attempt>} */
+export async function createAttempt(attempt) {
+	return db.createAttempt(attempt);
+}
+
+/** @param {string} id @param {(current:Attempt) => Partial<Attempt>|null} mutator @returns {Promise<Attempt|null>} */
+export async function mutateAttempt(id, mutator) {
+	return db.mutateAttempt(id, mutator);
+}
+
+/** @returns {Promise<Settings>} */
 export async function getSettings() {
 	return db.getSettings();
 }
@@ -105,7 +133,7 @@ export async function shuffleExamPin(id) {
 	return db.updateExam(id, { pin });
 }
 
-/** @param {ViolationLog} log */
+/** @param {ViolationLog} log @returns {Promise<ViolationLog>} */
 export async function addLog(log) {
 	return db.createLog(log);
 }

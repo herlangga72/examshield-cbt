@@ -15,12 +15,15 @@ Portal CBT dengan SvelteKit SSR, Firebase/Firestore, multi akun guru, password A
   - hapus akun,
   - ubah URL Google Form global.
 - URL Google Form global disimpan di database dan bisa diubah kapan saja tanpa restart.
-- PIN ujian bisa diacak per ujian lewat tombol **Acak PIN**, atau sekaligus lewat **Acak Semua PIN** di panel guru.
+- PIN ujian bisa diacak per ujian lewat tombol **Acak PIN**, atau sekaligus lewat **Acak Semua PIN** di ruang kerja guru.
 - URL form baru dikirim ke browser setelah PIN ujian benar. HTML SSR tidak memuat URL maupun PIN.
-- Jadwal ujian, log pelanggaran, akun, dan pengaturan disimpan di Firestore. Untuk development tanpa Firebase, tersedia fallback JSON lokal.
+- Ruang kerja guru di `/teacher` berupa halaman penuh, bukan popup: ringkasan, jadwal ujian, pengawasan langsung, rekap pelanggaran dengan filter/ekspor CSV, dan pengaturan.
+- Sesi ujian dikelola server. Satu siswa hanya bisa aktif di satu perangkat, batas waktu memakai jam server, dan memuat ulang halaman tercatat sebagai pelanggaran.
+- Jadwal ujian, sesi ujian, log pelanggaran, akun, dan pengaturan disimpan di Firestore. Untuk development tanpa Firebase, tersedia fallback JSON lokal.
 - Webhook Google Sheets dikirim dari server, jadi tidak terkena CORS.
 - Anti-cheat ramah HP: deteksi pindah aplikasi/tab, tombol Back, dan keluar halaman. Layar penuh, blur, dan pintasan hanya memberi peringatan, bukan langsung mengunci. Timer berjalan dari deadline absolut sehingga tidak tertambah saat aplikasi di-background.
-- Tampilan dioptimalkan untuk HP: header ringkas, tombol minimal 44px, kartu jadwal/rekap di panel guru, tinggi layar memakai `100dvh`, dan input 16px agar iOS tidak auto-zoom.
+- Endpoint login, PIN ujian, dan PIN keluar dibatasi laju (rate limit) untuk mencegah tebak PIN/password.
+- Tampilan dioptimalkan untuk HP: header ringkas, tombol minimal 44px, kartu jadwal/rekap di ruang kerja guru, tinggi layar memakai `100dvh`, dan input 16px agar iOS tidak auto-zoom.
 
 ## Menjalankan
 
@@ -34,6 +37,10 @@ npm run dev
 ```
 
 Buka `http://localhost:5173`.
+
+- Portal siswa: `http://localhost:5173/`
+- Ruang kerja guru: `http://localhost:5173/teacher`
+- Dashboard superadmin: `http://localhost:5173/admin`
 
 Build produksi:
 
@@ -108,6 +115,7 @@ npm_config_engine_strict=false npx firebase-tools deploy --only firestore:rules
 accounts/{accountId}
 exams/{examId}
 logs/{logId}
+attempts/{attemptId}
 settings/portal
 ```
 
@@ -164,7 +172,18 @@ keyboard, dan pintasan DevTools (hanya diblokir/diperingatkan). Timer memakai
 deadline absolut (`Date.now()`), jadi waktu tetap akurat walau browser
 men-throttle `setInterval` saat aplikasi di background.
 
-Ubah ambang di `PROCTOR_CONFIG` (`src/lib/proctoring.js`) bila perlu.
+Ambang batas dipakai bersama oleh browser dan server lewat `EXAM_POLICY` di
+`src/lib/exam-policy.js`. Ubah di sana agar strike di browser dan server tetap
+konsisten.
+
+## Keamanan sesi ujian
+
+- `POST /api/exams/[id]/unlock` memvalidasi PIN dengan perbandingan timing-safe, lalu membuat sesi ujian di server.
+- Sesi terikat ke `clientId` perangkat. Perangkat lain dengan NISN yang sama ditolak (`409 other-device`) dan dicatat sebagai pelanggaran.
+- `POST /api/attempts/[id]/resume` memulihkan sesi setelah reload tanpa menambah waktu; reload setelah masa tenggang dicatat sebagai pelanggaran.
+- `POST /api/attempts/[id]/violations` adalah satu-satunya jalur penulisan pelanggaran siswa. Server yang menentukan jumlah pelanggaran dan strike, bukan browser.
+- `POST /api/attempts/[id]/unlock` dan `/exit` memerlukan PIN guru. `/force-end` hanya untuk guru yang login.
+- `GET /api/logs` dan `GET /api/attempts` hanya untuk guru. `POST /api/logs` sudah dihapus agar siswa tidak bisa memalsukan rekap.
 
 Batasan web: screenshot, screen recording, dan aplikasi di split-screen tidak
 dapat dideteksi dari browser.

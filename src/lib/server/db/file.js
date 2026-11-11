@@ -9,7 +9,7 @@ import { buildSeedAccounts, defaultExam, defaultSettings } from './seed.js';
 export function createFileDatabase(dataDir) {
 	const storeFile = path.join(dataDir, 'store.json');
 
-	/** @type {{ accounts:any[], exams:any[], logs:any[], settings:any } | null} */
+	/** @type {{ accounts:any[], exams:any[], logs:any[], attempts:any[], settings:any } | null} */
 	let state = null;
 
 	/** @param {any} raw */
@@ -18,6 +18,7 @@ export function createFileDatabase(dataDir) {
 			accounts: [],
 			exams: [],
 			logs: [],
+			attempts: [],
 			settings: defaultSettings()
 		};
 
@@ -34,6 +35,7 @@ export function createFileDatabase(dataDir) {
 			accounts: Array.isArray(raw.accounts) ? raw.accounts : base.accounts,
 			exams,
 			logs: Array.isArray(raw.logs) ? raw.logs : base.logs,
+			attempts: Array.isArray(raw.attempts) ? raw.attempts : base.attempts,
 			settings: {
 				...base.settings,
 				...(raw.settings || {}),
@@ -68,6 +70,7 @@ export function createFileDatabase(dataDir) {
 				accounts,
 				exams: [defaultExam()],
 				logs: [],
+				attempts: [],
 				settings: defaultSettings()
 			};
 			persist();
@@ -185,6 +188,56 @@ export function createFileDatabase(dataDir) {
 
 		async listLogs() {
 			return state?.logs.map((log) => ({ ...log })) ?? [];
+		},
+
+		async listAttempts() {
+			return (
+				state?.attempts
+					.slice()
+					.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+					.map((attempt) => ({ ...attempt })) ?? []
+			);
+		},
+
+		/** @param {string} id */
+		async findAttempt(id) {
+			const attempt = state?.attempts.find((item) => item.id === id);
+			return attempt ? { ...attempt } : null;
+		},
+
+		/** @param {string} nisn */
+		async findAttemptsByNisn(nisn) {
+			return (
+				state?.attempts.filter((attempt) => attempt.nisn === nisn).map((attempt) => ({ ...attempt })) ??
+				[]
+			);
+		},
+
+		/** @param {any} attempt */
+		async createAttempt(attempt) {
+			if (!state) throw new Error('Database belum siap.');
+			state.attempts.push({ ...attempt });
+			persist();
+			return { ...attempt };
+		},
+
+		/**
+		 * Atomically read-modify-write an attempt. The mutator returns a patch or
+		 * null when no change is needed.
+		 * @param {string} id
+		 * @param {(current: any) => any} mutator
+		 */
+		async mutateAttempt(id, mutator) {
+			if (!state) throw new Error('Database belum siap.');
+			const attempt = state.attempts.find((item) => item.id === id);
+			if (!attempt) return null;
+
+			const patch = mutator({ ...attempt });
+			if (!patch) return { ...attempt };
+
+			Object.assign(attempt, patch);
+			persist();
+			return { ...attempt };
 		},
 
 		/** @param {any} log */

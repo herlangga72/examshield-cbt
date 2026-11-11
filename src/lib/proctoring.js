@@ -1,3 +1,5 @@
+import { EXAM_POLICY } from './exam-policy.js';
+
 /**
  * Mobile-first exam proctoring.
  *
@@ -19,11 +21,11 @@
 
 export const PROCTOR_CONFIG = {
 	/** Hide durations shorter than this are ignored as browser noise. */
-	awayIgnoreMs: 1200,
+	awayIgnoreMs: EXAM_POLICY.awayIgnoreMs,
 	/** Hide durations at least this long trigger an immediate lockdown. */
-	awayLockMs: 6000,
+	awayLockMs: EXAM_POLICY.awayLockMs,
 	/** Strikes (app switch or Back) allowed before the screen locks. */
-	strikesBeforeLockdown: 3
+	strikesBeforeLockdown: EXAM_POLICY.strikesBeforeLockdown
 };
 
 /**
@@ -225,10 +227,10 @@ export function createProctor(options) {
 		},
 
 		/** Begin protecting an active exam session. */
-		arm() {
+		arm(initialStrikes = 0) {
 			armed = true;
 			suspended = false;
-			strikes = 0;
+			strikes = Math.max(0, Number(initialStrikes) || 0);
 			hiddenAt = 0;
 			pushHistoryGuard();
 		},
