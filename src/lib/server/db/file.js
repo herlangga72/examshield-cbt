@@ -12,6 +12,23 @@ export function createFileDatabase(dataDir) {
 	/** @type {{ accounts:any[], exams:any[], logs:any[], attempts:any[], settings:any } | null} */
 	let state = null;
 
+	/** @param {any} attempt */
+	function attemptStatus(attempt) {
+		return {
+			id: attempt.id,
+			clientId: attempt.clientId,
+			status: attempt.status,
+			deadline: attempt.deadline,
+			violations: attempt.violations,
+			strikes: attempt.strikes,
+			unlockCount: attempt.unlockCount,
+			extensionCount: attempt.extensionCount,
+			endedAt: attempt.endedAt ?? null,
+			exitReason: attempt.exitReason ?? null,
+			updatedAt: attempt.updatedAt
+		};
+	}
+
 	/** @param {any} raw */
 	function normalise(raw) {
 		const base = {
@@ -203,6 +220,29 @@ export function createFileDatabase(dataDir) {
 		async findAttempt(id) {
 			const attempt = state?.attempts.find((item) => item.id === id);
 			return attempt ? { ...attempt } : null;
+		},
+
+		/**
+		 * Heartbeat only needs the lifecycle fields, not the full attempt.
+		 * @param {string} id
+		 */
+		async findAttemptStatus(id) {
+			const attempt = state?.attempts.find((item) => item.id === id);
+			return attempt ? attemptStatus(attempt) : null;
+		},
+
+		/**
+		 * Changed attempts since an ISO timestamp, oldest first.
+		 * @param {string} since
+		 */
+		async listAttemptsUpdatedSince(since) {
+			return (
+				state?.attempts
+					.filter((attempt) => String(attempt.updatedAt || '') > since)
+					.slice()
+					.sort((a, b) => String(a.updatedAt || '').localeCompare(String(b.updatedAt || '')))
+					.map((attempt) => ({ ...attempt })) ?? []
+			);
 		},
 
 		/** @param {string} nisn */

@@ -12,6 +12,7 @@
 	import { createProctor } from '#lib/proctoring.js';
 	import { formatDuration, secondsRemaining } from '#lib/exam-timer.js';
 	import { EXAM_POLICY } from '#lib/exam-policy.js';
+	import { nextPollDelay, POLLING_POLICY } from '#lib/polling.js';
 	import {
 		SESSION_PHASE,
 		canTransition,
@@ -78,9 +79,10 @@
 	let endedTitle = $state('SESI UJIAN BERAKHIR');
 	let endedReason = $state('');
 	let endedAllowForm = $state(false);
-	/** @type {ReturnType<typeof setInterval> | null} */
-	let heartbeatInterval = null;
+	/** @type {ReturnType<typeof setTimeout> | null} */
+	let heartbeatTimer = null;
 	let heartbeatBusy = false;
+	let heartbeatFailures = 0;
 
 	/**
 	 * @param {import('#lib/session-phase.js').SessionPhase} next
@@ -299,14 +301,43 @@
 
 	function startHeartbeat() {
 		stopHeartbeat();
-		heartbeatInterval = setInterval(checkAttemptStatus, 5000);
+		heartbeatFailures = 0;
+		scheduleHeartbeat();
 	}
 
 	function stopHeartbeat() {
-		if (heartbeatInterval !== null) {
-			clearInterval(heartbeatInterval);
-			heartbeatInterval = null;
+		if (heartbeatTimer !== null) {
+			clearTimeout(heartbeatTimer);
+			heartbeatTimer = null;
 		}
+	}
+
+	function pageHidden() {
+		return typeof document !== 'undefined' && document.visibilityState === 'hidden';
+	}
+
+	/**
+	 * Self-scheduling heartbeat. Jitter avoids every student polling on the
+	 * same second, hidden tabs poll less, and failures back off.
+	 * @param {number} [delay]
+	 */
+	function scheduleHeartbeat(delay) {
+		stopHeartbeat();
+		if (!attemptId || !isExamActive) return;
+
+		const wait =
+			delay ??
+			nextPollDelay({
+				activeMs: POLLING_POLICY.examActiveMs,
+				hiddenMs: POLLING_POLICY.examHiddenMs,
+				hidden: pageHidden(),
+				failures: heartbeatFailures
+			});
+
+		heartbeatTimer = setTimeout(() => {
+			heartbeatTimer = null;
+			void checkAttemptStatus();
+		}, wait);
 	}
 
 	/**
@@ -314,6 +345,7 @@
 	 * teacher force-end or a server-side expiry reaches an already-open page.
 	 */
 	async function checkAttemptStatus() {
+		stopHeartbeat();
 		if (!attemptId || !isExamActive || heartbeatBusy) return;
 		const checkedId = attemptId;
 		heartbeatBusy = true;
@@ -329,6 +361,7 @@
 			);
 
 			if (!isExamActive || attemptId !== checkedId) return;
+			heartbeatFailures = 0;
 			violationCount = Number(payload.attempt.violations) || violationCount;
 			const latestExtensions = Number(payload.attempt.extensionCount) || 0;
 			if (latestExtensions > extensionCount) {
@@ -366,8 +399,10 @@
 
 			const status = error instanceof Error ? /** @type {any} */ (error).status : 0;
 			const code = error instanceof Error ? /** @type {any} */ (error).code : '';
+			let terminal = false;
 
 			if (status === 409 && code === 'expired') {
+				terminal = true;
 				finishExamSession({
 					title: 'WAKTU UJIAN HABIS',
 					reason:
@@ -375,14 +410,18 @@
 					allowForm: true
 				});
 			} else if (status === 409 || status === 404 || status === 403) {
+				terminal = true;
 				finishExamSession({
 					title: 'SESI UJIAN BERAKHIR',
 					reason: 'Sesi ujian ini sudah berakhir. Silakan kembali ke portal.',
 					allowForm: false
 				});
 			}
+
+			if (!terminal) heartbeatFailures += 1;
 		} finally {
 			heartbeatBusy = false;
+			scheduleHeartbeat();
 		}
 	}
 
@@ -614,6 +653,18 @@
 		}, 300);
 	}
 
+	function onVisibilityChange() {
+		if (!isExamActive) return;
+		if (pageHidden()) {
+			scheduleHeartbeat();
+			return;
+		}
+
+		// Returning to the exam is a good moment to reconcile immediately.
+		heartbeatFailures = 0;
+		void checkAttemptStatus();
+	}
+
 	/** Best-effort log when the page is closed or navigated away on a phone. */
 	function sendExitBeacon() {
 		if (!attemptId) return;
@@ -676,9 +727,11 @@
 			onPageLeave: sendExitBeacon
 		});
 		proctor.start();
+		document.addEventListener('visibilitychange', onVisibilityChange);
 		void tryResumeAttempt();
 
 		return () => {
+			document.removeEventListener('visibilitychange', onVisibilityChange);
 			proctor?.stop();
 			proctor = null;
 			stopHeartbeat();

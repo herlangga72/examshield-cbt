@@ -27,8 +27,13 @@ export async function POST(event) {
 	}
 
 	try {
+		const started = performance.now();
 		const attempt = await heartbeatAttempt(params.id, clientId);
-		return json({ ok: true, attempt, serverNow: Date.now() });
+		const duration = performance.now() - started;
+		return json(
+			{ ok: true, attempt, serverNow: Date.now() },
+			{ headers: { 'Server-Timing': `heartbeat;dur=${duration.toFixed(1)}` } }
+		);
 	} catch (error) {
 		if (error instanceof AttemptError) {
 			return json({ message: error.message, code: error.code }, { status: error.status });

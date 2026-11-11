@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { applicationDefault, cert, getApps, initializeApp } from 'firebase-admin/app';
-import { getFirestore } from 'firebase-admin/firestore';
+import { FieldPath, getFirestore } from 'firebase-admin/firestore';
 import { buildSeedAccounts, defaultExam, defaultSettings } from './seed.js';
 
 /**
@@ -66,6 +66,25 @@ export function createFirestoreDatabase(config) {
 			...data,
 			usesGlobalUrl: data.usesGlobalUrl ?? data.usesEnvUrl ?? !data.url
 		};
+	}
+
+	const ATTEMPT_STATUS_FIELDS = [
+		'clientId',
+		'status',
+		'deadline',
+		'violations',
+		'strikes',
+		'unlockCount',
+		'extensionCount',
+		'endedAt',
+		'exitReason',
+		'updatedAt'
+	];
+
+	/** @param {any} doc */
+	function attemptStatusFromDoc(doc) {
+		const data = doc.data() || {};
+		return { id: doc.id, ...data };
 	}
 
 	async function init() {
@@ -226,6 +245,39 @@ export function createFirestoreDatabase(config) {
 		async findAttempt(id) {
 			const snap = await db.collection('attempts').doc(id).get();
 			return snap.exists ? { id: snap.id, ...(snap.data() || {}) } : null;
+		},
+
+		/**
+		 * Read only the fields the heartbeat needs. Firestore still counts this
+		 * as one document read, but the response is smaller.
+		 * @param {string} id
+		 */
+		async findAttemptStatus(id) {
+			const snapshot = await db
+				.collection('attempts')
+				.where(FieldPath.documentId(), '==', id)
+				.select(...ATTEMPT_STATUS_FIELDS)
+				.limit(1)
+				.get();
+			const doc = snapshot.docs[0];
+			return doc ? attemptStatusFromDoc(doc) : null;
+		},
+
+		/**
+		 * Changed attempts since an ISO timestamp, oldest first.
+		 * @param {string} since
+		 */
+		async listAttemptsUpdatedSince(since) {
+			const snapshot = await db
+				.collection('attempts')
+				.where('updatedAt', '>', since)
+				.orderBy('updatedAt', 'asc')
+				.limit(500)
+				.get();
+			return snapshot.docs.map((/** @type {any} */ doc) => ({
+				id: doc.id,
+				...(doc.data() || {})
+			}));
 		},
 
 		/** @param {string} nisn */

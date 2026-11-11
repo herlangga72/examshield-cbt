@@ -134,6 +134,16 @@ export async function findAttempt(id) {
 	return (await getDatabase()).findAttempt(id);
 }
 
+/** @param {string} id */
+export async function findAttemptStatus(id) {
+	return (await getDatabase()).findAttemptStatus(id);
+}
+
+/** @param {string} since @returns {Promise<any[]>} */
+export async function listAttemptsUpdatedSince(since) {
+	return (await getDatabase()).listAttemptsUpdatedSince(since);
+}
+
 /** @param {string} nisn */
 export async function findAttemptsByNisn(nisn) {
 	return (await getDatabase()).findAttemptsByNisn(nisn);

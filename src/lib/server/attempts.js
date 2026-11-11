@@ -3,7 +3,9 @@ import { EXAM_POLICY } from '../exam-policy.js';
 import {
 	createAttempt,
 	findAttempt,
+	findAttemptStatus,
 	listAttempts,
+	listAttemptsUpdatedSince,
 	mutateAttempt
 } from './store.js';
 import { recordAttemptLog } from './violations.js';
@@ -70,6 +72,27 @@ export function toClientAttempt(attempt, now = Date.now()) {
 }
 
 /**
+ * Minimal shape for the 5-second heartbeat. The open exam page only needs
+ * lifecycle and counter fields, so it does not download the full attempt.
+ * @param {any} attempt
+ * @param {number} [now]
+ */
+export function toClientStatus(attempt, now = Date.now()) {
+	return {
+		id: attempt.id,
+		status: effectiveStatus(attempt, now),
+		deadline: attempt.deadline,
+		remainingSeconds: remainingSeconds(attempt, now),
+		violations: Number(attempt.violations) || 0,
+		strikes: Number(attempt.strikes) || 0,
+		unlockCount: Number(attempt.unlockCount) || 0,
+		extensionCount: Number(attempt.extensionCount) || 0,
+		endedAt: attempt.endedAt ?? null,
+		exitReason: attempt.exitReason ?? null
+	};
+}
+
+/**
  * Shape used by the teacher workspace.
  * @param {any} attempt
  * @param {number} [now]
@@ -78,6 +101,8 @@ export function toTeacherAttempt(attempt, now = Date.now()) {
 	return {
 		...toClientAttempt(attempt, now),
 		startedAt: attempt.startedAt,
+		createdAt: attempt.createdAt,
+		updatedAt: attempt.updatedAt,
 		endedAt: attempt.endedAt ?? null,
 		exitReason: attempt.exitReason ?? null,
 		resumeCount: Number(attempt.resumeCount) || 0,
@@ -313,7 +338,7 @@ export async function resumeAttempt(id, clientId, now = Date.now()) {
  * @param {number} [now]
  */
 export async function heartbeatAttempt(id, clientId, now = Date.now()) {
-	const attempt = await findAttempt(id);
+	const attempt = await findAttemptStatus(id);
 	if (!attempt) throw new AttemptError('Sesi ujian tidak ditemukan.', 404, 'not-found');
 	if (attempt.clientId !== clientId) {
 		throw new AttemptError('Sesi ujian ini bukan milik perangkat Anda.', 403, 'wrong-device');
@@ -345,7 +370,7 @@ export async function heartbeatAttempt(id, clientId, now = Date.now()) {
 		}
 	}
 
-	return toClientAttempt(current, now);
+	return toClientStatus(current, now);
 }
 
 /**
@@ -552,6 +577,19 @@ export async function endAttempt(id, { clientId, reason, now = Date.now() }) {
  */
 export async function listTeacherAttempts(now = Date.now()) {
 	return (await listAttempts()).map((attempt) => toTeacherAttempt(attempt, now));
+}
+
+/**
+ * Teacher delta polling: only attempts changed after `since`, oldest first.
+ * Includes finished attempts so the client can remove them from the live list.
+ *
+ * @param {string} since
+ * @param {number} [now]
+ */
+export async function listTeacherAttemptsSince(since, now = Date.now()) {
+	return (await listAttemptsUpdatedSince(since)).map((attempt) =>
+		toTeacherAttempt(attempt, now)
+	);
 }
 
 /**

@@ -1,5 +1,9 @@
 import { json } from '@sveltejs/kit';
-import { listOpenTeacherAttempts, listTeacherAttempts } from '#lib/server/attempts.js';
+import {
+	listOpenTeacherAttempts,
+	listTeacherAttempts,
+	listTeacherAttemptsSince
+} from '#lib/server/attempts.js';
 
 /**
  * Teacher-only attempt list for the live monitoring page.
@@ -10,14 +14,40 @@ export async function GET({ locals, url }) {
 		return json({ message: 'Akses guru diperlukan.' }, { status: 401 });
 	}
 
+	const startedAt = Date.now();
 	const status = String(url.searchParams.get('status') ?? '').trim();
 	const requestedLimit = Number(url.searchParams.get('limit') ?? 200);
 	const limit = Number.isFinite(requestedLimit) ? Math.min(Math.max(requestedLimit, 1), 500) : 200;
 
-	let attempts = status === 'open' ? await listOpenTeacherAttempts() : await listTeacherAttempts();
+	const sinceParam = String(url.searchParams.get('since') ?? '').trim();
+	const sinceMs = Date.parse(sinceParam);
+	const delta = Number.isFinite(sinceMs) && sinceMs > 0 && sinceMs <= startedAt;
+
+	/** @type {any[]} */
+	let attempts;
+	if (delta) {
+		// Deltas include finished attempts so the client can remove them.
+		attempts = await listTeacherAttemptsSince(new Date(sinceMs).toISOString());
+	} else {
+		attempts = status === 'open' ? await listOpenTeacherAttempts() : await listTeacherAttempts();
+	}
+
 	if (status && status !== 'open') {
 		attempts = attempts.filter((attempt) => attempt.status === status);
 	}
 
-	return json({ attempts: attempts.slice(0, limit), serverNow: Date.now() });
+	const serverNow = Date.now();
+	// Overlap by two seconds so a write during the query is not lost. Duplicate
+	// rows are harmless because the client merges by attempt id.
+	const nextSince = new Date(Math.max(0, startedAt - 2000)).toISOString();
+
+	return json(
+		{
+			attempts: attempts.slice(0, limit),
+			serverNow,
+			mode: delta ? 'delta' : 'full',
+			nextSince
+		},
+		{ headers: { 'Server-Timing': `attempts;dur=${(serverNow - startedAt).toFixed(1)}` } }
+	);
 }

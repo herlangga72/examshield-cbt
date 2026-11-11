@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { api } from '#lib/teacher-api.js';
 	import { formatDuration } from '#lib/exam-timer.js';
+	import { mergeAttemptDelta, nextPollDelay, POLLING_POLICY } from '#lib/polling.js';
 	import ExtendTimeModal from '#lib/components/ExtendTimeModal.svelte';
 
 	let { data } = $props();
@@ -19,24 +20,90 @@
 	let busyId = $state('');
 	/** @type {any | null} */
 	let extendTarget = $state(null);
-	const activeCount = $derived(attempts.filter((attempt) => attempt.status === 'active').length);
-	const expiredCount = $derived(attempts.filter((attempt) => attempt.status === 'expired').length);
+	/** @type {string | null} */
+	let lastSince = null;
+	let lastFullSync = 0;
+	/** @type {ReturnType<typeof setTimeout> | null} */
+	let pollTimer = null;
+	let pollFailures = 0;
+	let mounted = false;
+	const activeCount = $derived(attempts.filter((attempt) => !isExpired(attempt)).length);
+	const expiredCount = $derived(attempts.filter((attempt) => isExpired(attempt)).length);
 
-	async function refresh() {
+	const OPEN_WINDOW_MS = 12 * 60 * 60 * 1000;
+
+	/** @param {any} attempt @param {number} now */
+	function isOpenAttempt(attempt, now) {
+		if (attempt.status === 'active') return true;
+		if (attempt.status !== 'expired') return false;
+		const endedAt = Date.parse(attempt.endedAt || '') || Number(attempt.deadline) || 0;
+		return endedAt >= now - OPEN_WINDOW_MS;
+	}
+
+	/** @param {any} attempt */
+	function isExpired(attempt) {
+		return attempt.status === 'expired' || Number(attempt.deadline) <= tick + clockOffset;
+	}
+
+	function pageHidden() {
+		return typeof document !== 'undefined' && document.visibilityState === 'hidden';
+	}
+
+	function schedulePoll() {
+		if (!mounted) return;
+		if (pollTimer !== null) clearTimeout(pollTimer);
+		pollTimer = setTimeout(() => {
+			pollTimer = null;
+			void refresh();
+		}, nextPollDelay({
+			activeMs: POLLING_POLICY.teacherActiveMs,
+			hiddenMs: POLLING_POLICY.teacherHiddenMs,
+			hidden: pageHidden(),
+			failures: pollFailures
+		}));
+	}
+
+	/**
+	 * Poll only what changed when possible. A full refresh every minute repairs
+	 * anything a delta might have missed.
+	 * @param {{ full?: boolean }} [options]
+	 */
+	async function refresh({ full = false } = {}) {
 		if (loading) return;
 		loading = true;
 
 		try {
-			const payload = await api('/api/attempts?status=open&limit=200');
-			attempts = payload.attempts;
+			const delta = !full && lastSince && Date.now() - lastFullSync < 60000;
+			const query = `/api/attempts?status=open&limit=200${
+				delta ? `&since=${encodeURIComponent(String(lastSince))}` : ''
+			}`;
+			const payload = await api(query);
+
+			if (payload.mode === 'delta') {
+				attempts = mergeAttemptDelta(attempts, payload.attempts, (attempt) =>
+					isOpenAttempt(attempt, payload.serverNow)
+				);
+			} else {
+				attempts = payload.attempts;
+				lastFullSync = Date.now();
+			}
+
+			lastSince = payload.nextSince ?? null;
 			clockOffset = payload.serverNow - Date.now();
 			lastUpdated = new Date();
 			error = '';
+			pollFailures = 0;
 		} catch (err) {
 			error = err instanceof Error ? err.message : 'Gagal memuat sesi aktif.';
+			pollFailures += 1;
 		} finally {
 			loading = false;
+			schedulePoll();
 		}
+	}
+
+	function refreshFull() {
+		void refresh({ full: true });
 	}
 
 	/** @param {any} attempt */
@@ -58,7 +125,7 @@
 				method: 'POST'
 			});
 			notice = `Sesi ${attempt.studentName} diakhiri.`;
-			await refresh();
+			await refresh({ full: true });
 		} catch (err) {
 			error = err instanceof Error ? err.message : 'Gagal mengakhiri sesi.';
 		} finally {
@@ -85,7 +152,7 @@
 			});
 			notice = `Waktu ${target.studentName} ditambah ${minutes} menit.`;
 			extendTarget = null;
-			await refresh();
+			await refresh({ full: true });
 		} finally {
 			busyId = '';
 		}
@@ -106,11 +173,25 @@
 	}
 
 	onMount(() => {
+		mounted = true;
 		const clock = setInterval(() => (tick = Date.now()), 1000);
-		const poll = setInterval(refresh, 5000);
+		schedulePoll();
+
+		function onVisibilityChange() {
+			if (!pageHidden()) {
+				pollFailures = 0;
+				void refresh();
+			} else {
+				schedulePoll();
+			}
+		}
+
+		document.addEventListener('visibilitychange', onVisibilityChange);
 		return () => {
+			mounted = false;
 			clearInterval(clock);
-			clearInterval(poll);
+			if (pollTimer !== null) clearTimeout(pollTimer);
+			document.removeEventListener('visibilitychange', onVisibilityChange);
 		};
 	});
 </script>
@@ -125,11 +206,11 @@
 			<h1 class="text-xl sm:text-2xl font-bold text-slate-800">Pengawasan Langsung</h1>
 			<p class="text-sm text-slate-500">
 				{activeCount} sesi aktif{expiredCount > 0 ? `, ${expiredCount} waktu habis` : ''}. Diperbarui
-				otomatis setiap 5 detik.
+				otomatis, 5 detik saat halaman aktif.
 			</p>
 		</div>
 		<button
-			onclick={refresh}
+			onclick={refreshFull}
 			disabled={loading}
 			class="min-h-11 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold disabled:opacity-60"
 		>
@@ -171,10 +252,10 @@
 						</div>
 						<div class="text-right shrink-0">
 							<span class="text-xs font-mono font-bold {remainingClass(attempt)}">
-								{attempt.status === 'expired' ? 'Waktu Habis' : remaining(attempt)}
+								{isExpired(attempt) ? 'Waktu Habis' : remaining(attempt)}
 							</span>
-							<p class="text-[10px] font-semibold {attempt.status === 'expired' ? 'text-rose-600' : 'text-emerald-600'}">
-								{attempt.status === 'expired' ? 'Perlu perpanjangan' : 'Aktif'}
+							<p class="text-[10px] font-semibold {isExpired(attempt) ? 'text-rose-600' : 'text-emerald-600'}">
+								{isExpired(attempt) ? 'Perlu perpanjangan' : 'Aktif'}
 							</p>
 						</div>
 					</div>
@@ -235,7 +316,7 @@
 							<td class="p-3 font-mono">{attempt.nisn}</td>
 							<td class="p-3">{attempt.subject}</td>
 							<td class="p-3 font-mono font-bold {remainingClass(attempt)}">
-								{attempt.status === 'expired' ? 'Waktu Habis' : remaining(attempt)}
+								{isExpired(attempt) ? 'Waktu Habis' : remaining(attempt)}
 								{#if attempt.extensionCount > 0}
 									<p class="text-[10px] font-sans font-semibold text-indigo-600">
 										+{Math.round(attempt.extendedMs / 60000)} menit
@@ -244,11 +325,11 @@
 							</td>
 							<td class="p-3">
 								<span
-									class="px-2 py-1 rounded font-semibold {attempt.status === 'expired'
+									class="px-2 py-1 rounded font-semibold {isExpired(attempt)
 										? 'bg-rose-50 text-rose-700'
 										: 'bg-emerald-50 text-emerald-700'}"
 								>
-									{attempt.status === 'expired' ? 'Waktu Habis' : 'Aktif'}
+									{isExpired(attempt) ? 'Waktu Habis' : 'Aktif'}
 								</span>
 							</td>
 							<td class="p-3">

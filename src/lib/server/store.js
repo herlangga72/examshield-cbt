@@ -86,6 +86,16 @@ export async function findAttempt(id) {
 	return db.findAttempt(id);
 }
 
+/** @param {string} id */
+export async function findAttemptStatus(id) {
+	return db.findAttemptStatus(id);
+}
+
+/** @param {string} since @returns {Promise<Attempt[]>} */
+export async function listAttemptsUpdatedSince(since) {
+	return db.listAttemptsUpdatedSince(since);
+}
+
 /** @param {string} nisn @returns {Promise<Attempt[]>} */
 export async function findAttemptsByNisn(nisn) {
 	return db.findAttemptsByNisn(nisn);
