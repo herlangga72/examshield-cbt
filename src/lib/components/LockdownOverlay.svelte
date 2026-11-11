@@ -30,7 +30,7 @@
 {#if open}
 	<div
 		id="lockdownOverlay"
-		class="fixed inset-0 bg-red-950/95 text-white flex flex-col items-center justify-center z-50 p-6 text-center"
+		class="fixed inset-0 bg-red-950/95 text-white flex flex-col items-center justify-center z-50 p-4 sm:p-6 text-center overflow-y-auto"
 		role="alertdialog"
 		aria-modal="true"
 		aria-label="Ujian terkunci"
@@ -59,7 +59,7 @@
 				bind:value={pin}
 				placeholder="PIN Kunci Guru"
 				autocomplete="off"
-				class="w-full px-3 py-2 bg-slate-900 border border-red-600 rounded text-center text-sm font-mono text-white outline-none"
+				class="w-full px-3 py-2.5 bg-slate-900 border border-red-600 rounded text-center text-base sm:text-sm font-mono text-white outline-none"
 			/>
 			{#if error}
 				<p class="text-xs text-amber-300 font-semibold">{error}</p>
@@ -67,7 +67,7 @@
 			<button
 				type="submit"
 				disabled={loading}
-				class="w-full bg-red-600 hover:bg-red-500 text-white font-semibold py-2 rounded text-xs transition disabled:opacity-60"
+				class="w-full bg-red-600 hover:bg-red-500 text-white font-semibold py-2.5 min-h-11 rounded text-xs transition disabled:opacity-60"
 			>
 				{loading ? 'Memeriksa...' : 'Buka Kunci Layar'}
 			</button>

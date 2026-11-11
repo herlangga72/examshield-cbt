@@ -20,6 +20,7 @@ Portal CBT dengan SvelteKit SSR, Firebase/Firestore, multi akun guru, password A
 - Jadwal ujian, log pelanggaran, akun, dan pengaturan disimpan di Firestore. Untuk development tanpa Firebase, tersedia fallback JSON lokal.
 - Webhook Google Sheets dikirim dari server, jadi tidak terkena CORS.
 - Anti-cheat ramah HP: deteksi pindah aplikasi/tab, tombol Back, dan keluar halaman. Layar penuh, blur, dan pintasan hanya memberi peringatan, bukan langsung mengunci. Timer berjalan dari deadline absolut sehingga tidak tertambah saat aplikasi di-background.
+- Tampilan dioptimalkan untuk HP: header ringkas, tombol minimal 44px, kartu jadwal/rekap di panel guru, tinggi layar memakai `100dvh`, dan input 16px agar iOS tidak auto-zoom.
 
 ## Menjalankan
 

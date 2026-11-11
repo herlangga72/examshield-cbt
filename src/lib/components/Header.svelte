@@ -10,17 +10,19 @@
 </script>
 
 <header
-	class="bg-indigo-900 text-white shadow-md py-3 px-6 flex justify-between items-center z-20"
+	class="bg-indigo-900 text-white shadow-md py-2.5 px-3 sm:py-3 sm:px-6 flex justify-between items-center gap-2 z-20"
 >
-	<div class="flex items-center space-x-3">
-		<i class="fas fa-shield-halved text-emerald-400 text-2xl"></i>
-		<div>
-			<h1 class="font-bold text-lg leading-tight">ExamShield CBT</h1>
-			<p class="text-xs text-indigo-200">Portal Ujian Online Multi-Platform</p>
+	<div class="flex items-center gap-2 sm:gap-3 min-w-0">
+		<i class="fas fa-shield-halved text-emerald-400 text-xl sm:text-2xl shrink-0"></i>
+		<div class="min-w-0">
+			<h1 class="font-bold text-base sm:text-lg leading-tight truncate">ExamShield CBT</h1>
+			<p class="text-[11px] sm:text-xs text-indigo-200 truncate">
+				Portal Ujian Online Multi-Platform
+			</p>
 		</div>
 	</div>
 
-	<div class="flex items-center space-x-4">
+	<div class="flex items-center gap-2 sm:gap-4 shrink-0">
 		{#if student.name}
 			<div
 				class="hidden md:flex items-center space-x-2 bg-indigo-800 px-3 py-1.5 rounded-lg text-sm border border-indigo-700"
@@ -35,7 +37,7 @@
 		<button
 			id="btnOpenTeacherModal"
 			onclick={onOpenTeacher}
-			class="bg-indigo-800 hover:bg-indigo-700 text-indigo-100 text-xs md:text-sm px-3 py-1.5 rounded-lg border border-indigo-600 transition flex items-center gap-2"
+			class="bg-indigo-800 hover:bg-indigo-700 text-indigo-100 text-xs md:text-sm px-3 py-2 min-h-11 rounded-lg border border-indigo-600 transition flex items-center gap-2"
 		>
 			<i class={isTeacher ? 'fas fa-sliders' : 'fas fa-user-tie'}></i>
 			<span>{isTeacher ? 'Panel Guru' : 'Mode Guru'}</span>

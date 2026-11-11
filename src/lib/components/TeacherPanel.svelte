@@ -193,32 +193,42 @@
 	/** @param {string} name */
 	function tabClass(name) {
 		return tab === name
-			? 'pb-2 px-1 font-bold text-indigo-600 border-b-2 border-indigo-600 text-sm'
-			: 'pb-2 px-1 text-slate-500 hover:text-indigo-600 font-medium text-sm';
+			? 'shrink-0 whitespace-nowrap min-h-11 px-1 pb-2 font-bold text-indigo-600 border-b-2 border-indigo-600 text-sm'
+			: 'shrink-0 whitespace-nowrap min-h-11 px-1 pb-2 text-slate-500 hover:text-indigo-600 font-medium text-sm';
 	}
 </script>
 
-<Modal {open} onclose={onClose} panelClass="max-w-4xl max-h-[90vh] flex flex-col" label="Panel Guru">
-	<div class="bg-indigo-900 text-white p-4 rounded-t-xl flex justify-between items-center">
-		<div class="flex items-center space-x-2">
-			<i class="fas fa-sliders text-emerald-400"></i>
-			<h3 class="font-bold text-lg">Panel Manajemen Guru &amp; Ujian</h3>
+<Modal {open} onclose={onClose} panelClass="teacher-panel max-w-4xl max-h-[90vh] flex flex-col" label="Panel Guru">
+	<div class="bg-indigo-900 text-white p-4 rounded-t-xl flex justify-between items-center gap-2">
+		<div class="flex items-center space-x-2 min-w-0">
+			<i class="fas fa-sliders text-emerald-400 shrink-0"></i>
+			<h3 class="font-bold text-base sm:text-lg truncate">Panel Manajemen Guru &amp; Ujian</h3>
 		</div>
-		<button onclick={onClose} aria-label="Tutup panel" class="text-indigo-200 hover:text-white">
+		<button
+			onclick={onClose}
+			aria-label="Tutup panel"
+			class="w-11 h-11 min-h-11 min-w-11 -mr-2 shrink-0 flex items-center justify-center rounded-lg text-indigo-200 hover:text-white hover:bg-indigo-800"
+		>
 			<i class="fas fa-xmark text-xl"></i>
 		</button>
 	</div>
 
-	<div class="p-6 overflow-y-auto space-y-6 flex-grow">
-		<div class="flex border-b border-slate-200 space-x-4">
+	<div class="p-4 sm:p-6 overflow-y-auto space-y-6 flex-grow">
+		<div class="flex border-b border-slate-200 gap-4 overflow-x-auto">
 			<button id="btnTabExams" onclick={() => (tab = 'exams')} class={tabClass('exams')}>
-				<i class="fas fa-book me-1"></i> Daftar &amp; Schedule Mapel
+				<i class="fas fa-book me-1"></i>
+				<span class="sm:hidden">Jadwal</span>
+				<span class="hidden sm:inline">Daftar &amp; Schedule Mapel</span>
 			</button>
 			<button id="btnTabWebhook" onclick={() => (tab = 'webhook')} class={tabClass('webhook')}>
-				<i class="fas fa-file-excel me-1"></i> Integrasi Google Sheets
+				<i class="fas fa-file-excel me-1"></i>
+				<span class="sm:hidden">Sheets</span>
+				<span class="hidden sm:inline">Integrasi Google Sheets</span>
 			</button>
 			<button id="btnTabLogs" onclick={() => (tab = 'logs')} class={tabClass('logs')}>
-				<i class="fas fa-clipboard-list me-1"></i> Rekap Pelanggaran
+				<i class="fas fa-clipboard-list me-1"></i>
+				<span class="sm:hidden">Rekap</span>
+				<span class="hidden sm:inline">Rekap Pelanggaran</span>
 			</button>
 		</div>
 
@@ -371,14 +381,54 @@
 							<button
 								onclick={shuffleAll}
 								disabled={shufflingAll}
-								class="bg-indigo-100 hover:bg-indigo-200 text-indigo-700 px-3 py-1.5 rounded text-xs font-semibold flex items-center gap-1.5 disabled:opacity-60"
+								class="bg-indigo-100 hover:bg-indigo-200 text-indigo-700 px-3 py-2 min-h-11 rounded text-xs font-semibold flex items-center gap-1.5 disabled:opacity-60"
 							>
 								<i class="fas fa-shuffle"></i>
 								{shufflingAll ? 'Mengacak...' : 'Acak Semua PIN'}
 							</button>
 						{/if}
 					</div>
-					<div class="overflow-x-auto border border-slate-200 rounded-lg">
+					<div class="md:hidden space-y-2">
+						{#if exams.length === 0}
+							<p class="text-center py-4 text-sm text-slate-500">Belum ada jadwal ujian.</p>
+						{:else}
+							{#each exams as exam (exam.id)}
+								<div class="border border-slate-200 rounded-lg p-3 space-y-2 bg-white">
+									<div class="flex justify-between items-start gap-2">
+										<div class="min-w-0">
+											<p class="font-bold text-slate-800 text-sm truncate">{exam.subject}</p>
+											<p class="text-xs text-slate-500">
+												{exam.date} &middot; {exam.startTime}-{exam.endTime} &middot; {exam.duration}
+												mnt
+											</p>
+										</div>
+										<span class="font-mono font-bold text-indigo-600 text-sm shrink-0">{exam.pin}</span>
+									</div>
+									<p class="text-xs text-slate-400 truncate">
+										{exam.usesGlobalUrl ? 'Google Form global' : hostOf(exam.url)}
+									</p>
+									<div class="flex gap-2">
+										<button
+											onclick={() => shuffleOne(exam)}
+											disabled={shufflingId === exam.id || shufflingAll}
+											class="flex-1 min-h-11 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg text-xs font-semibold disabled:opacity-50"
+										>
+											<i class="fas fa-shuffle me-1"></i>
+											{shufflingId === exam.id ? 'Mengacak...' : 'Acak PIN'}
+										</button>
+										<button
+											onclick={() => removeExam(exam.id)}
+											class="min-h-11 px-3 bg-red-50 hover:bg-red-100 text-red-600 rounded-lg text-xs font-semibold"
+										>
+											<i class="fas fa-trash me-1"></i> Hapus
+										</button>
+									</div>
+								</div>
+							{/each}
+						{/if}
+					</div>
+
+					<div class="hidden md:block overflow-x-auto border border-slate-200 rounded-lg">
 						<table class="w-full text-xs text-left text-slate-600">
 							<thead
 								class="bg-slate-100 uppercase text-[10px] text-slate-500 font-semibold border-b"
@@ -482,17 +532,37 @@
 			</div>
 		{:else if tab === 'logs'}
 			<div class="space-y-3">
-				<div class="flex justify-between items-center">
+				<div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2">
 					<h4 class="font-bold text-slate-800 text-sm">Catatan Pelanggaran</h4>
 					<button
 						onclick={onExportLogs}
-						class="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded text-xs font-semibold flex items-center gap-1.5"
+						class="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-2 min-h-11 rounded text-xs font-semibold flex items-center justify-center gap-1.5"
 					>
 						<i class="fas fa-file-csv"></i> Download Rekap CSV
 					</button>
 				</div>
 
-				<div class="overflow-x-auto border border-slate-200 rounded-lg max-h-60">
+				<div class="md:hidden space-y-2 max-h-60 overflow-y-auto">
+					{#if recentLogs.length === 0}
+						<p class="text-center py-4 text-sm text-slate-500">
+							Belum ada catatan pelanggaran.
+						</p>
+					{:else}
+						{#each recentLogs as log, index (index)}
+							<div class="border border-slate-200 rounded-lg p-3 space-y-1.5">
+								<div class="flex justify-between items-start gap-2">
+									<p class="font-semibold text-slate-800 text-sm truncate">{log.studentName}</p>
+									<span class="text-[11px] font-mono text-slate-400 shrink-0">{log.timestamp}</span>
+								</div>
+								<p class="text-xs text-slate-500 truncate">NISN {log.nisn} &middot; {log.subject}</p>
+								<p class="text-xs text-red-600 font-semibold">{log.violationType}</p>
+								<p class="text-[11px] text-slate-400">Total pelanggaran: {log.totalViolations ?? '-'}</p>
+							</div>
+						{/each}
+					{/if}
+				</div>
+
+				<div class="hidden md:block overflow-x-auto border border-slate-200 rounded-lg max-h-60">
 					<table class="w-full text-xs text-left text-slate-600">
 						<thead
 							class="bg-slate-100 uppercase text-[10px] text-slate-500 font-semibold border-b sticky top-0"
@@ -530,29 +600,44 @@
 		{/if}
 	</div>
 
-	<div class="border-t border-slate-200 px-6 py-3 flex justify-between items-center">
-		<div class="flex items-center gap-4">
-			<span class="text-xs text-slate-400">Server-side data &middot; SSR enabled</span>
+	<div class="border-t border-slate-200 px-4 sm:px-6 py-3 flex justify-between items-center gap-2">
+		<div class="flex items-center gap-2 sm:gap-4 min-w-0">
+			<span class="hidden sm:inline text-xs text-slate-400">Server-side data &middot; SSR enabled</span>
 			{#if role === 'superadmin'}
 				<a href="/admin" class="text-xs text-indigo-600 hover:text-indigo-800 font-semibold">
 					<i class="fas fa-user-shield me-1"></i> Superadmin Dashboard
 				</a>
 			{/if}
 		</div>
-		<div class="flex items-center gap-4">
+		<div class="flex items-center gap-2 sm:gap-4 shrink-0">
 			{#if role}
-				<span class="text-xs text-slate-400">
+				<span class="hidden sm:inline text-xs text-slate-400">
 					<i class="fas fa-user me-1"></i>{role}
 				</span>
 			{/if}
 			<button
 				onclick={logout}
 				disabled={logoutLoading}
-				class="text-xs text-slate-500 hover:text-red-600 font-semibold disabled:opacity-60"
+				class="min-h-11 px-2 text-xs text-slate-500 hover:text-red-600 font-semibold disabled:opacity-60"
 			>
 				<i class="fas fa-right-from-bracket me-1"></i>
 				{logoutLoading ? 'Keluar...' : 'Keluar Mode Guru'}
 			</button>
 		</div>
 	</div>
+
 </Modal>
+
+<style>
+	@media (max-width: 640px) {
+		:global(.teacher-panel) input {
+			min-height: 44px;
+			font-size: 16px;
+		}
+
+		:global(.teacher-panel) button {
+			min-height: 44px;
+			min-width: 44px;
+		}
+	}
+</style>

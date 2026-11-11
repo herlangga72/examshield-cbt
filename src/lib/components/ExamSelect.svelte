@@ -9,7 +9,7 @@
 	let { exams, onSelect, onLogout } = $props();
 </script>
 
-<section id="stepSelectExam" class="flex flex-col w-full max-w-4xl mx-auto my-auto space-y-4">
+<section id="stepSelectExam" class="flex flex-col w-full max-w-4xl mx-auto my-0 sm:my-auto space-y-4">
 	<div
 		class="bg-indigo-50 border border-indigo-200 rounded-xl p-4 flex flex-col md:flex-row justify-between items-center gap-3"
 	>
@@ -19,7 +19,11 @@
 				Silakan pilih ujian yang sesuai dengan jadwal Anda hari ini.
 			</p>
 		</div>
-		<button onclick={onLogout} class="text-xs text-slate-500 hover:text-red-600 underline">
+		<button
+			onclick={onLogout}
+			class="inline-flex items-center gap-1.5 min-h-11 px-3 py-2 rounded-lg text-xs font-semibold text-indigo-700 hover:bg-indigo-100 transition"
+		>
+			<i class="fas fa-arrow-right-arrow-left"></i>
 			Ganti Identitas Siswa
 		</button>
 	</div>
@@ -59,7 +63,7 @@
 
 					<button
 						onclick={() => onSelect(exam)}
-						class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5 rounded-lg text-xs transition flex items-center justify-center gap-1.5"
+						class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-3 min-h-11 rounded-lg text-xs transition flex items-center justify-center gap-1.5"
 					>
 						<i class="fas fa-right-to-bracket"></i> Masuk Ujian
 					</button>

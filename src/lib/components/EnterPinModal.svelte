@@ -82,14 +82,14 @@
 					type="button"
 					onclick={onclose}
 					disabled={loading}
-					class="w-1/2 bg-slate-200 hover:bg-slate-300 text-slate-700 font-semibold py-2 rounded-lg text-xs disabled:opacity-60"
+					class="w-1/2 bg-slate-200 hover:bg-slate-300 text-slate-700 font-semibold py-2.5 min-h-11 rounded-lg text-xs disabled:opacity-60"
 				>
 					Batal
 				</button>
 				<button
 					type="submit"
 					disabled={loading}
-					class="w-1/2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2 rounded-lg text-xs disabled:opacity-60"
+					class="w-1/2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5 min-h-11 rounded-lg text-xs disabled:opacity-60"
 				>
 					{loading ? 'Memeriksa...' : 'Mulai Ujian'}
 				</button>

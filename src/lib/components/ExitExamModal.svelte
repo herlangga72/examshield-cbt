@@ -59,7 +59,7 @@
 				required
 				autocomplete="off"
 				placeholder="PIN Guru"
-				class="w-full px-3 py-2 border border-slate-300 rounded-lg text-center font-mono tracking-widest text-sm focus:ring-2 focus:ring-rose-500 outline-none"
+				class="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-center font-mono tracking-widest text-base sm:text-sm focus:ring-2 focus:ring-rose-500 outline-none"
 			/>
 			{#if error}
 				<p class="text-xs text-rose-600 font-medium">{error}</p>
@@ -69,14 +69,14 @@
 					type="button"
 					onclick={onclose}
 					disabled={loading}
-					class="w-1/2 bg-slate-200 hover:bg-slate-300 text-slate-700 font-semibold py-2 rounded-lg text-xs disabled:opacity-60"
+					class="w-1/2 bg-slate-200 hover:bg-slate-300 text-slate-700 font-semibold py-2.5 min-h-11 rounded-lg text-xs disabled:opacity-60"
 				>
 					Kembali
 				</button>
 				<button
 					type="submit"
 					disabled={loading}
-					class="w-1/2 bg-rose-600 hover:bg-rose-700 text-white font-semibold py-2 rounded-lg text-xs disabled:opacity-60"
+					class="w-1/2 bg-rose-600 hover:bg-rose-700 text-white font-semibold py-2.5 min-h-11 rounded-lg text-xs disabled:opacity-60"
 				>
 					{loading ? 'Memeriksa...' : 'Keluar Ujian'}
 				</button>
