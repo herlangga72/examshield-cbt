@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-PROJECT="${FIREBASE_PROJECT:-$(node -p "require('./.firebaserc').projects.default")}"
+PROJECT="${FIREBASE_PROJECT:-$(node -e "const fs=require('fs');const c=JSON.parse(fs.readFileSync('.firebaserc','utf8'));process.stdout.write(c.projects.default)")}"
 REGION="${CLOUD_RUN_REGION:-asia-southeast2}"
 SERVICE="${CLOUD_RUN_SERVICE:-examshield}"
 CREDENTIALS="${DEPLOY_CREDENTIALS:-.deploy-credentials.txt}"
