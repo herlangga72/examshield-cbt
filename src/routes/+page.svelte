@@ -436,6 +436,31 @@
 		exams = teacherExams.map(publicShape);
 	}
 
+	/** @param {string} id */
+	async function handleShufflePin(id) {
+		const payload = await api(`/api/exams/${encodeURIComponent(id)}/shuffle-pin`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' }
+		});
+		teacherExams = teacherExams.map((exam) => (exam.id === id ? payload.exam : exam));
+		exams = teacherExams.map(publicShape);
+		return payload.exam;
+	}
+
+	async function handleShuffleAllPins() {
+		let updated = [...teacherExams];
+		for (const exam of teacherExams) {
+			const payload = await api(`/api/exams/${encodeURIComponent(exam.id)}/shuffle-pin`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' }
+			});
+			updated = updated.map((item) => (item.id === exam.id ? payload.exam : item));
+		}
+		teacherExams = updated;
+		exams = updated.map(publicShape);
+		return updated.length;
+	}
+
 	/** @param {string} url */
 	async function handleSaveWebhook(url) {
 		const payload = await api('/api/settings', {
@@ -545,6 +570,8 @@
 	onClose={() => (showTeacherPanel = false)}
 	onSaveExam={handleSaveExam}
 	onDeleteExam={handleDeleteExam}
+	onShufflePin={handleShufflePin}
+	onShuffleAllPins={handleShuffleAllPins}
 	onSaveWebhook={handleSaveWebhook}
 	onExportLogs={exportLogsToCSV}
 	onLogout={handleTeacherLogout}

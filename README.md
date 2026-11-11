@@ -15,6 +15,7 @@ Portal CBT dengan SvelteKit SSR, Firebase/Firestore, multi akun guru, password A
   - hapus akun,
   - ubah URL Google Form global.
 - URL Google Form global disimpan di database dan bisa diubah kapan saja tanpa restart.
+- PIN ujian bisa diacak per ujian lewat tombol **Acak PIN**, atau sekaligus lewat **Acak Semua PIN** di panel guru.
 - URL form baru dikirim ke browser setelah PIN ujian benar. HTML SSR tidak memuat URL maupun PIN.
 - Jadwal ujian, log pelanggaran, akun, dan pengaturan disimpan di Firestore. Untuk development tanpa Firebase, tersedia fallback JSON lokal.
 - Webhook Google Sheets dikirim dari server, jadi tidak terkena CORS.

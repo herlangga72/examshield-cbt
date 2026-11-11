@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import { GOOGLE_FORM_URL } from '$app/env/private';
 import * as db from './db/index.js';
 
@@ -90,6 +91,18 @@ export async function addExam(exam) {
 /** @param {string} id */
 export async function deleteExam(id) {
 	return db.deleteExam(id);
+}
+
+/** @param {string} id */
+export async function shuffleExamPin(id) {
+	const exam = await db.findExam(id);
+	if (!exam) return null;
+
+	const currentLength = String(exam.pin ?? '').length;
+	const length = currentLength >= 4 && currentLength <= 6 ? currentLength : 4;
+	const pin = String(randomInt(0, 10 ** length)).padStart(length, '0');
+
+	return db.updateExam(id, { pin });
 }
 
 /** @param {ViolationLog} log */

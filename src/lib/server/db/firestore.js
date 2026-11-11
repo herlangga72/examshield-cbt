@@ -188,6 +188,15 @@ export function createFirestoreDatabase(config) {
 			return { ...exam };
 		},
 
+		/** @param {string} id @param {any} patch */
+		async updateExam(id, patch) {
+			const ref = db.collection('exams').doc(id);
+			const snap = await ref.get();
+			if (!snap.exists) return null;
+			await ref.set(patch, { merge: true });
+			return examFromDoc(await ref.get());
+		},
+
 		/** @param {string} id */
 		async deleteExam(id) {
 			const ref = db.collection('exams').doc(id);

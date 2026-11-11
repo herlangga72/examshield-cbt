@@ -12,6 +12,8 @@
 	 *   onClose: () => void,
 	 *   onSaveExam: (exam: any) => Promise<void>,
 	 *   onDeleteExam: (id: string) => Promise<void>,
+	 *   onShufflePin: (id: string) => Promise<any>,
+	 *   onShuffleAllPins: () => Promise<number>,
 	 *   onSaveWebhook: (url: string) => Promise<void>,
 	 *   onExportLogs: () => void,
 	 *   onLogout: () => Promise<void>
@@ -27,6 +29,8 @@
 		onClose,
 		onSaveExam,
 		onDeleteExam,
+		onShufflePin,
+		onShuffleAllPins,
 		onSaveWebhook,
 		onExportLogs,
 		onLogout
@@ -44,6 +48,9 @@
 	let saving = $state(false);
 	let saveError = $state('');
 	let saveNotice = $state('');
+	/** @type {string | null} */
+	let shufflingId = $state(null);
+	let shufflingAll = $state(false);
 
 	let webhook = $state('');
 	let webhookSaving = $state(false);
@@ -113,6 +120,48 @@
 			saveNotice = 'Jadwal ujian dihapus.';
 		} catch (err) {
 			saveError = err instanceof Error ? err.message : 'Gagal menghapus jadwal ujian.';
+		}
+	}
+
+	function generatePin() {
+		if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+			const bytes = new Uint32Array(1);
+			crypto.getRandomValues(bytes);
+			return String(bytes[0] % 1000000).padStart(6, '0');
+		}
+		return String(Math.floor(100000 + Math.random() * 900000));
+	}
+
+	function randomizeFormPin() {
+		pin = generatePin();
+	}
+
+	/** @param {any} exam */
+	async function shuffleOne(exam) {
+		shufflingId = exam.id;
+		saveError = '';
+		saveNotice = '';
+		try {
+			const updated = await onShufflePin(exam.id);
+			saveNotice = `PIN ${updated?.subject ?? exam.subject} berhasil diacak.`;
+		} catch (err) {
+			saveError = err instanceof Error ? err.message : 'Gagal mengacak PIN.';
+		} finally {
+			shufflingId = null;
+		}
+	}
+
+	async function shuffleAll() {
+		shufflingAll = true;
+		saveError = '';
+		saveNotice = '';
+		try {
+			const count = await onShuffleAllPins();
+			saveNotice = `${count} PIN ujian berhasil diacak.`;
+		} catch (err) {
+			saveError = err instanceof Error ? err.message : 'Gagal mengacak PIN.';
+		} finally {
+			shufflingAll = false;
 		}
 	}
 
@@ -216,16 +265,26 @@
 							<label for="formPin" class="block text-xs font-semibold text-slate-600 mb-1"
 								>PIN Ujian (4-6 Digit)</label
 							>
-							<input
-								type="text"
-								id="formPin"
-								bind:value={pin}
-								required
-								maxlength="6"
-								inputmode="numeric"
-								placeholder="1234"
-								class="w-full px-3 py-1.5 rounded border border-slate-300 text-xs font-mono"
-							/>
+							<div class="flex gap-1.5">
+								<input
+									type="text"
+									id="formPin"
+									bind:value={pin}
+									required
+									maxlength="6"
+									inputmode="numeric"
+									placeholder="1234"
+									class="w-full px-3 py-1.5 rounded border border-slate-300 text-xs font-mono"
+								/>
+								<button
+									type="button"
+									onclick={randomizeFormPin}
+									title="Acak PIN"
+									class="shrink-0 bg-indigo-100 hover:bg-indigo-200 text-indigo-700 font-semibold px-2.5 rounded text-xs"
+								>
+									<i class="fas fa-shuffle"></i>
+								</button>
+							</div>
 						</div>
 					</div>
 
@@ -306,7 +365,19 @@
 				</form>
 
 				<div>
-					<h4 class="font-bold text-slate-800 text-sm mb-3">Daftar Mata Pelajaran Aktif</h4>
+					<div class="flex justify-between items-center mb-3">
+						<h4 class="font-bold text-slate-800 text-sm">Daftar Mata Pelajaran Aktif</h4>
+						{#if exams.length > 0}
+							<button
+								onclick={shuffleAll}
+								disabled={shufflingAll}
+								class="bg-indigo-100 hover:bg-indigo-200 text-indigo-700 px-3 py-1.5 rounded text-xs font-semibold flex items-center gap-1.5 disabled:opacity-60"
+							>
+								<i class="fas fa-shuffle"></i>
+								{shufflingAll ? 'Mengacak...' : 'Acak Semua PIN'}
+							</button>
+						{/if}
+					</div>
 					<div class="overflow-x-auto border border-slate-200 rounded-lg">
 						<table class="w-full text-xs text-left text-slate-600">
 							<thead
@@ -341,12 +412,22 @@
 												{exam.usesGlobalUrl ? 'global' : hostOf(exam.url)}
 											</td>
 											<td class="p-2.5 text-center">
-												<button
-													onclick={() => removeExam(exam.id)}
-													class="text-red-600 hover:text-red-800 font-semibold text-xs"
-												>
-													<i class="fas fa-trash"></i> Hapus
-												</button>
+												<div class="flex items-center justify-center gap-2">
+													<button
+														onclick={() => shuffleOne(exam)}
+														disabled={shufflingId === exam.id || shufflingAll}
+														class="text-indigo-600 hover:text-indigo-800 font-semibold text-xs disabled:opacity-50"
+													>
+														<i class="fas fa-shuffle"></i>
+														{shufflingId === exam.id ? 'Mengacak...' : 'Acak PIN'}
+													</button>
+													<button
+														onclick={() => removeExam(exam.id)}
+														class="text-red-600 hover:text-red-800 font-semibold text-xs"
+													>
+														<i class="fas fa-trash"></i> Hapus
+													</button>
+												</div>
 											</td>
 										</tr>
 									{/each}

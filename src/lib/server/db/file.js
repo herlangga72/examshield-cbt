@@ -163,6 +163,16 @@ export function createFileDatabase(dataDir) {
 			return { ...exam };
 		},
 
+		/** @param {string} id @param {any} patch */
+		async updateExam(id, patch) {
+			if (!state) throw new Error('Database belum siap.');
+			const exam = state.exams.find((item) => item.id === id);
+			if (!exam) return null;
+			Object.assign(exam, patch);
+			persist();
+			return { ...exam };
+		},
+
 		/** @param {string} id */
 		async deleteExam(id) {
 			if (!state) throw new Error('Database belum siap.');

@@ -111,6 +111,11 @@ export async function createExam(exam) {
 	return (await getDatabase()).createExam(exam);
 }
 
+/** @param {string} id @param {any} patch */
+export async function updateExam(id, patch) {
+	return (await getDatabase()).updateExam(id, patch);
+}
+
 /** @param {string} id */
 export async function deleteExam(id) {
 	return (await getDatabase()).deleteExam(id);
