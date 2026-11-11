@@ -508,6 +508,37 @@
 
 	<main class="flex-grow flex flex-col p-4 md:p-6 max-w-7xl mx-auto w-full relative">
 		{#if step === 'login'}
+			<section class="w-full max-w-md mx-auto mb-3" aria-label="Pilih jenis akses">
+				<p class="text-center text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-2">
+					Pilih Akses
+				</p>
+				<div class="grid grid-cols-3 gap-2">
+					<div
+						class="rounded-xl border border-indigo-700 bg-indigo-600 text-white p-3 min-h-16 flex flex-col items-center justify-center text-center shadow-sm"
+						aria-current="page"
+					>
+						<i class="fas fa-user-graduate text-lg"></i>
+						<p class="text-xs font-bold mt-1">Siswa</p>
+						<p class="text-[10px] text-indigo-100">Masuk ujian</p>
+					</div>
+					<a
+						href="/teacher"
+						class="rounded-xl border border-slate-200 bg-white text-slate-700 p-3 min-h-16 flex flex-col items-center justify-center text-center shadow-sm hover:border-indigo-300 hover:bg-indigo-50 transition"
+					>
+						<i class="fas fa-user-tie text-lg text-indigo-600"></i>
+						<p class="text-xs font-bold mt-1">Guru</p>
+						<p class="text-[10px] text-slate-500">Kelola ujian</p>
+					</a>
+					<a
+						href="/admin"
+						class="rounded-xl border border-slate-200 bg-white text-slate-700 p-3 min-h-16 flex flex-col items-center justify-center text-center shadow-sm hover:border-indigo-300 hover:bg-indigo-50 transition"
+					>
+						<i class="fas fa-user-shield text-lg text-indigo-600"></i>
+						<p class="text-xs font-bold mt-1">Admin</p>
+						<p class="text-[10px] text-slate-500">Kelola akun</p>
+					</a>
+				</div>
+			</section>
 			<StudentLogin onSubmit={handleStudentLogin} />
 		{:else if step === 'select'}
 			<ExamSelect {exams} onSelect={selectExam} onLogout={logoutStudent} />
