@@ -221,6 +221,13 @@ github-deploy-key
 `scripts/deploy-production.sh` menyinkronkan nilai dari
 `.deploy-credentials.txt` ke Secret Manager sebelum deploy manual.
 
+Trigger webhook menyimpan salinan `cloudbuild.yaml` saat dibuat. Setelah
+mengubah `cloudbuild.yaml`, jalankan:
+
+```bash
+./scripts/update-cloudbuild-trigger.sh
+```
+
 ## Struktur penting
 
 ```
