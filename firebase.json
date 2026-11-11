@@ -1,4 +1,17 @@
 {
+	"hosting": {
+		"public": "static",
+		"ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
+		"rewrites": [
+			{
+				"source": "**",
+				"run": {
+					"serviceId": "examshield",
+					"region": "asia-southeast2"
+				}
+			}
+		]
+	},
 	"firestore": {
 		"rules": "firestore.rules"
 	},

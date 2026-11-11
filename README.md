@@ -139,11 +139,66 @@ Emulator memakai project demo `demo-examshield` dan tidak membutuhkan kredensial
 
 Catatan: browser tetap perlu mengetahui URL agar iframe bisa memuat form. Untuk proteksi lebih ketat, gunakan pembatasan akses Google Form atau proxy soal sendiri.
 
+## Deployment produksi (Firebase Hosting + Cloud Run)
+
+Aplikasi ini memakai SSR dan API route, jadi tidak bisa hanya di-deploy sebagai
+situs statis Firebase Hosting. Konfigurasi saat ini:
+
+- Project Firebase: `examshield-cbt-2026`
+- Hosting: <https://examshield-cbt-2026.web.app>
+- Cloud Run: `examshield`, region `asia-southeast2` (Jakarta)
+- Firestore: `asia-southeast2`
+- Semua request Hosting di-rewrite ke Cloud Run lewat `firebase.json`.
+
+Deploy ulang setelah ada perubahan:
+
+```bash
+./scripts/deploy-production.sh
+```
+
+Script membaca kredensial dari `.deploy-credentials.txt` (gitignored). Salin
+contohnya lebih dulu:
+
+```bash
+cp .deploy-credentials.example.txt .deploy-credentials.txt
+chmod 600 .deploy-credentials.txt
+```
+
+Nilai env produksi yang dipakai:
+
+```
+DATA_DRIVER=firestore
+FIREBASE_PROJECT_ID=examshield-cbt-2026
+GOOGLE_FORM_URL=...
+SUPERADMIN_USERNAME=superadmin
+SUPERADMIN_PASSWORD=...
+TEACHER_USERNAME=guru
+TEACHER_PASSWORD=...
+EXIT_PIN=...
+DEFAULT_EXAM_PIN=...
+SESSION_SECRET=...
+ORIGIN=https://examshield-cbt-2026.web.app
+PROTOCOL_HEADER=x-forwarded-proto
+HOST_HEADER=x-forwarded-host
+```
+
+Catatan penting:
+
+- Cookie sesi harus bernama `__session` karena Firebase Hosting hanya meneruskan
+  cookie itu ke Cloud Run. Nama cookie lain akan hilang di request GET.
+- Respons `/api/**` diberi `Cache-Control: no-store` agar CDN Hosting tidak
+  menyajikan respons terautentikasi ke pengguna lain.
+- Segera ganti password superadmin/guru lewat `/admin`, lalu ganti nilai di
+  `.deploy-credentials.txt` agar deploy berikutnya memakai nilai baru.
+- URL Google Form bawaan masih placeholder. Ganti dari `/admin` setelah login.
+
 ## Struktur penting
 
 ```
-firebase.json                  konfigurasi emulator Firestore
+firebase.json                  konfigurasi emulator Firestore + Hosting rewrite
 firestore.rules                tolak akses langsung dari client
+Dockerfile                     image produksi untuk Cloud Run
+scripts/deploy-production.sh   build + deploy Cloud Run, rules, dan Hosting
 src/
   env.js                       definisi env server-only
   hooks.server.js              validasi sesi multi-akun per request

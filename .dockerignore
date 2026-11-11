@@ -1,0 +1,15 @@
+node_modules
+.svelte-kit
+build
+data
+.git
+.firebase
+.npmrc
+.env
+.env.*
+!.env.example
+*.log
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+CBT SMK Harapan.html

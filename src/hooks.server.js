@@ -19,5 +19,18 @@ export async function handle({ event, resolve }) {
 		console.error('[examshield] Gagal memvalidasi sesi:', error);
 	}
 
-	return resolve(event);
+	const response = await resolve(event);
+
+	// Authenticated API responses must never be cached by the Firebase Hosting CDN.
+	if (event.url.pathname.startsWith('/api/')) {
+		const headers = new Headers(response.headers);
+		headers.set('cache-control', 'no-store');
+		return new Response(response.body, {
+			status: response.status,
+			statusText: response.statusText,
+			headers
+		});
+	}
+
+	return response;
 }

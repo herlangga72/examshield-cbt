@@ -3,7 +3,10 @@ import { EXIT_PIN, SESSION_SECRET } from '$app/env/private';
 import { findAccountById, findAccountByUsername } from './accounts.js';
 import { verifyPassword } from './password.js';
 
-const COOKIE_NAME = 'examshield_session';
+// Firebase Hosting only forwards the reserved `__session` cookie to Cloud Run.
+// Using any other name makes authenticated GET requests arrive without a session.
+const COOKIE_NAME = '__session';
+const LEGACY_COOKIE_NAME = 'examshield_session';
 const SESSION_MAX_AGE = 12 * 60 * 60; // 12 hours
 
 function secret() {
@@ -113,6 +116,7 @@ export function setSessionCookie(cookies, account) {
 /** @param {import('@sveltejs/kit').Cookies} cookies */
 export function clearSessionCookie(cookies) {
 	cookies.delete(COOKIE_NAME, { path: '/' });
+	cookies.delete(LEGACY_COOKIE_NAME, { path: '/' });
 }
 
 /** @param {string} pin */
