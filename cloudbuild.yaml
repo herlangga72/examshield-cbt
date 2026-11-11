@@ -1,0 +1,88 @@
+substitutions:
+  _SRC: /workspace
+  _REPO_URL: ''
+  _REGION: asia-southeast2
+  _SERVICE: examshield
+  _IMAGE: asia-southeast2-docker.pkg.dev/examshield-cbt-2026/examshield/app:$BUILD_ID
+
+availableSecrets:
+  secretManager:
+    - versionName: projects/examshield-cbt-2026/secrets/github-deploy-key/versions/latest
+      env: SSH_KEY
+
+serviceAccount: projects/examshield-cbt-2026/serviceAccounts/examshield-cicd@examshield-cbt-2026.iam.gserviceaccount.com
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+
+timeout: 1800s
+
+steps:
+  - id: checkout
+    name: gcr.io/cloud-builders/git
+    entrypoint: bash
+    secretEnv: ['SSH_KEY']
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        if [ -f "$_SRC/package.json" ]; then
+          echo "Source already present at $_SRC"
+          exit 0
+        fi
+        mkdir -p /root/.ssh
+        printf '%s\n' "$$SSH_KEY" > /root/.ssh/id_ed25519
+        chmod 600 /root/.ssh/id_ed25519
+        export GIT_SSH_COMMAND="ssh -i /root/.ssh/id_ed25519 -o StrictHostKeyChecking=accept-new"
+        git clone --depth 1 --branch master "$_REPO_URL" "$_SRC"
+
+  - id: build
+    name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - --tag
+      - ${_IMAGE}
+      - ${_SRC}
+
+  - id: push
+    name: gcr.io/cloud-builders/docker
+    args:
+      - push
+      - ${_IMAGE}
+
+  - id: deploy-cloud-run
+    name: gcr.io/cloud-builders/gcloud
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        gcloud run deploy ${_SERVICE} \
+          --image=${_IMAGE} \
+          --project=$PROJECT_ID \
+          --region=${_REGION} \
+          --platform=managed \
+          --allow-unauthenticated \
+          --service-account=examshield-run@$PROJECT_ID.iam.gserviceaccount.com \
+          --port=8080 \
+          --memory=512Mi \
+          --cpu=1 \
+          --min-instances=0 \
+          --max-instances=3 \
+          --timeout=60 \
+          --set-env-vars=DATA_DRIVER=firestore,FIREBASE_PROJECT_ID=$PROJECT_ID,SUPERADMIN_USERNAME=superadmin,TEACHER_USERNAME=guru,ORIGIN=https://$PROJECT_ID.web.app,PROTOCOL_HEADER=x-forwarded-proto,HOST_HEADER=x-forwarded-host \
+          --set-secrets=SESSION_SECRET=session-secret:latest,SUPERADMIN_PASSWORD=superadmin-password:latest,TEACHER_PASSWORD=teacher-password:latest,EXIT_PIN=exit-pin:latest,DEFAULT_EXAM_PIN=default-exam-pin:latest,GOOGLE_FORM_URL=google-form-url:latest \
+          --quiet
+
+  - id: deploy-hosting
+    name: node:22-bookworm-slim
+    dir: '${_SRC}'
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        npm_config_engine_strict=false npx --yes firebase-tools@latest deploy \
+          --only firestore:rules,hosting \
+          --project "$PROJECT_ID" \
+          --non-interactive

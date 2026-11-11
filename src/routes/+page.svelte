@@ -33,6 +33,9 @@
 	let secondsLeft = $state(0);
 	let isExamActive = $state(false);
 	let iframeFocused = $state(false);
+	let shortcutWarning = $state('');
+	/** @type {ReturnType<typeof setTimeout> | null} */
+	let shortcutWarningTimer = null;
 	/** @type {any} */
 	let wakeLock = null;
 	/** @type {ReturnType<typeof setInterval> | null} */
@@ -321,23 +324,48 @@
 
 	/** @param {KeyboardEvent} event */
 	function handleKeydown(event) {
-		if (!isExamActive) return;
+		// Teachers need normal browser shortcuts while managing exams.
+		if (isTeacher) return;
 
-		const blocked =
-			event.key === 'Alt' ||
-			event.key === 'Meta' ||
-			event.key === 'Tab' ||
-			event.key === 'F12' ||
-			(event.altKey && event.key === 'Tab') ||
-			(event.ctrlKey && event.shiftKey && ['I', 'J', 'C'].includes(event.key)) ||
-			(event.ctrlKey && ['c', 'v', 'u', 'a', 's', 'p'].includes(event.key.toLowerCase()));
+		const key = event.key;
+		const lower = key.toLowerCase();
+		const devtoolsShortcut =
+			key === 'F12' ||
+			(event.ctrlKey && lower === 'u') ||
+			(event.ctrlKey &&
+				event.shiftKey &&
+				['i', 'j', 'c', 'k', 'escape', 'delete', 'backspace', 'n', 'p', 't'].includes(lower)) ||
+			(event.metaKey && event.altKey && ['i', 'j', 'c'].includes(lower));
 
-		if (blocked) {
-			event.preventDefault();
-			event.stopPropagation();
-			recordViolation(`Menekan Tombol Pintas Terlarang (${event.key})`);
+		const examShortcut =
+			isExamActive &&
+			(key === 'Alt' ||
+				key === 'Meta' ||
+				key === 'Tab' ||
+				(event.altKey && key === 'Tab') ||
+				(event.ctrlKey && ['c', 'v', 'a', 's', 'p'].includes(lower)));
+
+		if (!devtoolsShortcut && !examShortcut) return;
+
+		event.preventDefault();
+		event.stopPropagation();
+
+		if (isExamActive) {
+			recordViolation(`Menekan Tombol Pintas Terlarang (${key})`);
 			triggerLockdown();
+			return;
 		}
+
+		const label = devtoolsShortcut
+			? key === 'F12'
+				? 'F12'
+				: `${event.ctrlKey ? 'Ctrl+' : ''}${event.shiftKey ? 'Shift+' : ''}${key === 'Escape' ? 'Esc' : key === 'Delete' ? 'Del' : key}`
+			: key;
+		shortcutWarning = `Shortcut ${label} diblokir.`;
+		if (shortcutWarningTimer) clearTimeout(shortcutWarningTimer);
+		shortcutWarningTimer = setTimeout(() => {
+			shortcutWarning = '';
+		}, 2500);
 	}
 
 	/** @param {Event} event */
@@ -358,6 +386,7 @@
 			document.removeEventListener('visibilitychange', handleVisibility);
 			document.removeEventListener('fullscreenchange', handleFullscreenChange);
 			window.removeEventListener('keydown', handleKeydown, true);
+			if (shortcutWarningTimer) clearTimeout(shortcutWarningTimer);
 			clearTimer();
 			releaseLocks();
 		};
@@ -538,6 +567,15 @@
 		{/if}
 	</main>
 </div>
+
+{#if shortcutWarning}
+	<div
+		class="fixed bottom-5 left-1/2 z-[80] -translate-x-1/2 rounded-lg bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white shadow-xl"
+		role="alert"
+	>
+		<i class="fa-solid fa-ban mr-2"></i>{shortcutWarning}
+	</div>
+{/if}
 
 <EnterPinModal
 	open={showPinModal}

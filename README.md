@@ -194,12 +194,40 @@ Catatan penting:
 - Jika memakai domain kustom, ubah `ORIGIN` di `scripts/deploy-production.sh`
   menjadi domain tersebut lalu deploy ulang.
 
+## Auto-deploy dari GitHub ke Cloud Build
+
+Repo GitHub: `herlangga72/examshield-cbt` (private).
+
+Setiap push ke branch `master` memicu Cloud Build lewat GitHub webhook:
+
+1. Cloud Build clone repo memakai deploy key read-only dari Secret Manager.
+2. Docker image dibangun dan di-push ke Artifact Registry.
+3. Cloud Run dideploy ulang dengan image baru.
+4. Firestore rules dan Firebase Hosting dideploy ulang.
+
+Konfigurasi pipeline ada di `cloudbuild.yaml`. Nilai sensitif dibaca dari
+Secret Manager:
+
+```
+session-secret
+superadmin-password
+teacher-password
+exit-pin
+default-exam-pin
+google-form-url
+github-deploy-key
+```
+
+`scripts/deploy-production.sh` menyinkronkan nilai dari
+`.deploy-credentials.txt` ke Secret Manager sebelum deploy manual.
+
 ## Struktur penting
 
 ```
 firebase.json                  konfigurasi emulator Firestore + Hosting rewrite
 firestore.rules                tolak akses langsung dari client
 Dockerfile                     image produksi untuk Cloud Run
+cloudbuild.yaml                pipeline Cloud Build dari GitHub
 scripts/deploy-production.sh   build + deploy Cloud Run, rules, dan Hosting
 src/
   env.js                       definisi env server-only
@@ -230,3 +258,7 @@ src/
 - Superadmin tidak dapat menghapus, menonaktifkan, atau menurunkan role akunnya sendiri.
 - Minimal satu superadmin aktif harus selalu tersisa.
 - Jangan commit `.env` atau file service account. Keduanya sudah diabaikan `.gitignore`.
+- Portal siswa memblokir F12, Ctrl+Shift+I/J/C/K, Ctrl+Shift+Esc, Ctrl+Shift+Del,
+  Ctrl+Shift+N/P/T, Ctrl+U, dan klik kanan sebagai upaya best-effort. Shortcut
+  tingkat OS/browser dan shortcut di dalam iframe Google Form (cross-origin)
+  tetap tidak dapat dicegah sepenuhnya oleh halaman web.

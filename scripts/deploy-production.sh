@@ -35,6 +35,24 @@ for value in "$SUPERADMIN_PASSWORD" "$TEACHER_PASSWORD" "$EXIT_PIN" "$DEFAULT_EX
 	fi
 done
 
+upsert_secret() {
+	local name="$1"
+	local value="$2"
+	if gcloud secrets describe "$name" --project="$PROJECT" >/dev/null 2>&1; then
+		printf '%s' "$value" | gcloud secrets versions add "$name" --project="$PROJECT" --data-file=- >/dev/null
+	else
+		printf '%s' "$value" | gcloud secrets create "$name" --project="$PROJECT" --replication-policy=automatic --data-file=- >/dev/null
+	fi
+}
+
+echo "Syncing Secret Manager values..."
+upsert_secret session-secret "$SESSION_SECRET"
+upsert_secret superadmin-password "$SUPERADMIN_PASSWORD"
+upsert_secret teacher-password "$TEACHER_PASSWORD"
+upsert_secret exit-pin "$EXIT_PIN"
+upsert_secret default-exam-pin "$DEFAULT_EXAM_PIN"
+upsert_secret google-form-url "$GOOGLE_FORM_URL"
+
 echo "Deploying $SERVICE to Cloud Run ($PROJECT / $REGION)..."
 gcloud run deploy "$SERVICE" \
 	--source . \
@@ -50,7 +68,8 @@ gcloud run deploy "$SERVICE" \
 	--min-instances=0 \
 	--max-instances=3 \
 	--timeout=60 \
-	--set-env-vars="DATA_DRIVER=firestore,FIREBASE_PROJECT_ID=$PROJECT,GOOGLE_FORM_URL=$GOOGLE_FORM_URL,SUPERADMIN_USERNAME=superadmin,SUPERADMIN_PASSWORD=$SUPERADMIN_PASSWORD,TEACHER_USERNAME=guru,TEACHER_PASSWORD=$TEACHER_PASSWORD,EXIT_PIN=$EXIT_PIN,DEFAULT_EXAM_PIN=$DEFAULT_EXAM_PIN,SESSION_SECRET=$SESSION_SECRET,ORIGIN=https://$PROJECT.web.app,PROTOCOL_HEADER=x-forwarded-proto,HOST_HEADER=x-forwarded-host" \
+	--set-env-vars="DATA_DRIVER=firestore,FIREBASE_PROJECT_ID=$PROJECT,SUPERADMIN_USERNAME=superadmin,TEACHER_USERNAME=guru,ORIGIN=https://$PROJECT.web.app,PROTOCOL_HEADER=x-forwarded-proto,HOST_HEADER=x-forwarded-host" \
+	--set-secrets="SESSION_SECRET=session-secret:latest,SUPERADMIN_PASSWORD=superadmin-password:latest,TEACHER_PASSWORD=teacher-password:latest,EXIT_PIN=exit-pin:latest,DEFAULT_EXAM_PIN=default-exam-pin:latest,GOOGLE_FORM_URL=google-form-url:latest" \
 	--quiet
 
 echo "Deploying Firestore rules and Firebase Hosting..."
