@@ -1,28 +1,20 @@
 import { listTeacherAttempts } from '#lib/server/attempts.js';
 import { listLogs, listTeacherExams } from '#lib/server/store.js';
+import { buildTeacherDashboard } from '#lib/server/teacher-dashboard.js';
+import { todayISO } from '#lib/portal-time.js';
 
 /** @type {import('./$types').PageServerLoad} */
 export async function load() {
+	const now = Date.now();
 	const [exams, logs, attempts] = await Promise.all([
 		listTeacherExams(),
 		listLogs(),
-		listTeacherAttempts()
+		listTeacherAttempts(now)
 	]);
 
-	const active = attempts.filter((attempt) => attempt.status === 'active');
-	const today = new Date().toISOString().slice(0, 10);
-	const violationsToday = logs.filter(
-		(log) => String(log.createdAt ?? '').startsWith(today) && (log.kind ?? 'violation') === 'violation'
-	).length;
-
 	return {
-		stats: {
-			activeCount: active.length,
-			examCount: exams.length,
-			violationsToday,
-			totalAttempts: attempts.length
-		},
-		activeAttempts: active.slice(0, 8),
-		recentLogs: logs.slice(-8).reverse()
+		dashboard: buildTeacherDashboard({ attempts, logs, exams, now }),
+		serverNow: now,
+		today: todayISO(now)
 	};
 }

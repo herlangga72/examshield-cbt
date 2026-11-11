@@ -5,7 +5,8 @@
 	let { data } = $props();
 
 	let subject = $state('');
-	let date = $state(new Date().toISOString().slice(0, 10));
+	// svelte-ignore state_referenced_locally
+	let date = $state(data.today);
 	let startTime = $state('07:00');
 	let endTime = $state('16:00');
 	let duration = $state(60);

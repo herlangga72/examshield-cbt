@@ -11,6 +11,8 @@ export const POLLING_POLICY = Object.freeze({
 	examHiddenMs: 15000,
 	teacherActiveMs: 5000,
 	teacherHiddenMs: 15000,
+	dashboardActiveMs: 15000,
+	dashboardHiddenMs: 60000,
 	maxBackoffMs: 30000,
 	jitterRatio: 0.2
 });
