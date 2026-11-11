@@ -1,0 +1,869 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>ExamShield - CBT Portal (Max-Lock Edition)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+  <style>
+    * {
+      -webkit-touch-callout: none;
+      -webkit-user-select: none;
+      -khtml-user-select: none;
+      -moz-user-select: none;
+      -ms-user-select: none;
+      user-select: none;
+      touch-action: manipulation;
+    }
+    input, textarea {
+      -webkit-user-select: text !important;
+      -moz-user-select: text !important;
+      -ms-user-select: text !important;
+      user-select: text !important;
+    }
+  </style>
+</head>
+<body class="bg-slate-100 min-h-screen text-slate-800 flex flex-col font-sans overflow-x-hidden" oncontextmenu="return false;">
+
+  <!-- TOP HEADER -->
+  <header class="bg-indigo-900 text-white shadow-md py-3 px-6 flex justify-between items-center z-20">
+    <div class="flex items-center space-x-3">
+      <i class="fas fa-shield-halved text-emerald-400 text-2xl"></i>
+      <div>
+        <h1 class="font-bold text-lg leading-tight">ExamShield CBT</h1>
+        <p class="text-xs text-indigo-200">Portal Ujian Online Multi-Platform</p>
+      </div>
+    </div>
+    
+    <div class="flex items-center space-x-4">
+      <div id="studentInfoBadge" class="hidden md:flex items-center space-x-2 bg-indigo-800 px-3 py-1.5 rounded-lg text-sm border border-indigo-700">
+        <i class="fas fa-user-graduate text-indigo-300"></i>
+        <span id="badgeStudentName" class="font-semibold">Nama Siswa</span>
+        <span class="text-indigo-400">|</span>
+        <span id="badgeStudentNisn" class="text-indigo-200">NISN</span>
+      </div>
+
+      <button id="btnOpenTeacherModal" onclick="openTeacherAuthModal()" class="bg-indigo-800 hover:bg-indigo-700 text-indigo-100 text-xs md:text-sm px-3 py-1.5 rounded-lg border border-indigo-600 transition flex items-center gap-2">
+        <i class="fas fa-user-tie"></i>
+        <span>Mode Guru</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- MAIN CONTAINER -->
+  <main class="flex-grow flex flex-col p-4 md:p-6 max-w-7xl mx-auto w-full relative">
+    
+    <!-- STEP 1: IDENTITAS SISWA -->
+    <section id="stepStudentLogin" class="max-w-md mx-auto w-full bg-white rounded-xl shadow-lg p-6 my-auto border border-slate-200">
+      <div class="text-center mb-6">
+        <div class="w-16 h-16 bg-indigo-100 text-indigo-700 rounded-full flex items-center justify-center mx-auto mb-3 text-2xl shadow-inner">
+          <i class="fas fa-id-card"></i>
+        </div>
+        <h2 class="text-xl font-bold text-slate-800">Masuk Ujian Siswa</h2>
+        <p class="text-xs text-slate-500 mt-1">Isi identitas diri Anda sebelum memilih mata pelajaran</p>
+      </div>
+
+      <form id="formStudentLogin" onsubmit="handleStudentLogin(event)" class="space-y-4">
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Nama Lengkap</label>
+          <input type="text" id="inputStudentName" required placeholder="Contoh: Ahmad Subagja" class="w-full px-4 py-2.5 rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 outline-none transition text-sm">
+        </div>
+
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">NISN / Nomor Ujian</label>
+          <input type="text" id="inputStudentNisn" required placeholder="Contoh: 12345678" class="w-full px-4 py-2.5 rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 outline-none transition text-sm">
+        </div>
+
+        <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-3 rounded-lg shadow-md transition flex items-center justify-center gap-2 text-sm">
+          <span>Lanjutkan ke Daftar Mapel</span>
+          <i class="fas fa-arrow-right"></i>
+        </button>
+      </form>
+    </section>
+
+    <!-- STEP 2: PILIH MAPEL -->
+    <section id="stepSelectExam" class="hidden flex-col w-full max-w-4xl mx-auto my-auto space-y-4">
+      <div class="bg-indigo-50 border border-indigo-200 rounded-xl p-4 flex flex-col md:flex-row justify-between items-center gap-3">
+        <div>
+          <h2 class="text-lg font-bold text-indigo-900">Pilih Mata Pelajaran</h2>
+          <p class="text-xs text-indigo-700">Silakan pilih ujian yang sesuai dengan jadwal Anda hari ini.</p>
+        </div>
+        <button onclick="logoutStudent()" class="text-xs text-slate-500 hover:text-red-600 underline">Ganti Identitas Siswa</button>
+      </div>
+
+      <div id="examCardList" class="grid grid-cols-1 md:grid-cols-2 gap-4"></div>
+    </section>
+
+    <!-- STEP 3: AREA UJIAN (IFRAME GFORM) -->
+    <section id="stepExamArea" class="hidden flex-col h-full flex-grow space-y-3">
+      <!-- Status Bar Ujian -->
+      <div class="bg-slate-900 text-white p-3 rounded-lg flex flex-wrap justify-between items-center gap-2 shadow-md">
+        <div class="flex items-center space-x-3">
+          <span class="bg-indigo-600 text-xs px-2.5 py-1 rounded font-semibold uppercase tracking-wider" id="examSubjectBadge">MAPEL</span>
+          <span class="text-sm font-semibold text-slate-200" id="examTitleDisplay">Nama Soal Ujian</span>
+        </div>
+
+        <div class="flex items-center space-x-3">
+          <!-- Violations Count -->
+          <div class="flex items-center space-x-1.5 text-amber-400 bg-slate-800 px-3 py-1 rounded border border-slate-700 text-xs">
+            <i class="fas fa-triangle-exclamation"></i>
+            <span>Pelanggaran: <strong id="examViolationCount" class="text-white">0</strong></span>
+          </div>
+
+          <!-- Timer -->
+          <div class="flex items-center space-x-2 bg-emerald-600 text-white px-3 py-1 rounded font-mono font-bold text-sm shadow">
+            <i class="fas fa-clock"></i>
+            <span id="examTimerDisplay">00:00:00</span>
+          </div>
+
+          <!-- TOMBOL KELUAR UJIAN -->
+          <button onclick="openExitExamModal()" class="bg-rose-600 hover:bg-rose-700 text-white font-semibold text-xs px-3 py-1 rounded shadow transition flex items-center gap-1.5 border border-rose-500">
+            <i class="fas fa-right-from-bracket"></i>
+            <span>Keluar Ujian</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Iframe Form Container -->
+      <div class="relative flex-grow bg-white rounded-xl shadow-lg overflow-hidden border border-slate-300 min-h-[550px]">
+        <iframe id="examIframe" src="about:blank" class="w-full h-full min-h-[550px] border-none" allow="autoplay"></iframe>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- MODAL KELUAR UJIAN (BUTUH PIN GURU) -->
+  <div id="modalExitExam" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm hidden items-center justify-center z-50 p-4">
+    <div class="bg-white rounded-xl shadow-2xl max-w-xs w-full p-6 text-center border border-slate-200">
+      <div class="w-12 h-12 bg-rose-100 text-rose-700 rounded-full flex items-center justify-center mx-auto mb-3 text-xl">
+        <i class="fas fa-door-open"></i>
+      </div>
+      <h3 class="font-bold text-slate-800 text-base mb-1">Konfirmasi Selesai Ujian</h3>
+      <p class="text-xs text-slate-500 mb-4">Minta pengawas/guru untuk memasukkan PIN verifikasi keluar.</p>
+
+      <form onsubmit="confirmExitExam(event)" class="space-y-3">
+        <input type="password" id="inputExitPin" required placeholder="PIN Guru (Guru123)" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-center font-mono tracking-widest text-sm focus:ring-2 focus:ring-rose-500 outline-none">
+        <div class="flex gap-2">
+          <button type="button" onclick="closeExitExamModal()" class="w-1/2 bg-slate-200 hover:bg-slate-300 text-slate-700 font-semibold py-2 rounded-lg text-xs">Kembali</button>
+          <button type="submit" class="w-1/2 bg-rose-600 hover:bg-rose-700 text-white font-semibold py-2 rounded-lg text-xs">Keluar Ujian</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL AUTH GURU -->
+  <div id="modalTeacherAuth" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm hidden items-center justify-center z-50 p-4">
+    <div class="bg-white rounded-xl shadow-2xl max-w-sm w-full p-6 border border-slate-200">
+      <div class="flex justify-between items-center mb-4">
+        <h3 class="font-bold text-slate-800 text-lg flex items-center gap-2">
+          <i class="fas fa-lock text-indigo-600"></i> Autentikasi Guru
+        </h3>
+        <button onclick="closeTeacherAuthModal()" class="text-slate-400 hover:text-slate-600 text-lg"><i class="fas fa-xmark"></i></button>
+      </div>
+
+      <form onsubmit="handleTeacherLogin(event)" class="space-y-4">
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Username</label>
+          <input type="text" id="teacherUser" required placeholder="Masukkan Username Guru" class="w-full px-3 py-2 rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 outline-none text-sm">
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Password</label>
+          <input type="password" id="teacherPass" required placeholder="Masukkan Password" class="w-full px-3 py-2 rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 outline-none text-sm">
+        </div>
+        <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5 rounded-lg text-sm shadow transition">
+          Masuk Panel Guru
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL PANEL GURU -->
+  <div id="modalTeacherPanel" class="fixed inset-0 bg-slate-900/70 backdrop-blur-sm hidden items-center justify-center z-50 p-4 overflow-y-auto">
+    <div class="bg-white rounded-xl shadow-2xl max-w-4xl w-full max-h-[90vh] flex flex-col border border-slate-200 my-auto">
+      <div class="bg-indigo-900 text-white p-4 rounded-t-xl flex justify-between items-center">
+        <div class="flex items-center space-x-2">
+          <i class="fas fa-sliders text-emerald-400"></i>
+          <h3 class="font-bold text-lg">Panel Manajemen Guru & Ujian</h3>
+        </div>
+        <button onclick="closeTeacherPanel()" class="text-indigo-200 hover:text-white"><i class="fas fa-xmark text-xl"></i></button>
+      </div>
+
+      <div class="p-6 overflow-y-auto space-y-6 flex-grow">
+        <div class="flex border-b border-slate-200 space-x-4">
+          <button id="btnTabExams" onclick="switchTeacherTab('exams')" class="pb-2 px-1 font-bold text-indigo-600 border-b-2 border-indigo-600 text-sm">
+            <i class="fas fa-book me-1"></i> Daftar & Schedule Mapel
+          </button>
+          <button id="btnTabWebhook" onclick="switchTeacherTab('webhook')" class="pb-2 px-1 text-slate-500 hover:text-indigo-600 font-medium text-sm">
+            <i class="fas fa-file-excel me-1"></i> Integrasi Google Sheets
+          </button>
+          <button id="btnTabLogs" onclick="switchTeacherTab('logs')" class="pb-2 px-1 text-slate-500 hover:text-indigo-600 font-medium text-sm">
+            <i class="fas fa-clipboard-list me-1"></i> Rekap Pelanggaran Local
+          </button>
+        </div>
+
+        <!-- TAB 1: SCHEDULE MAPEL -->
+        <div id="tabContentExams" class="space-y-6">
+          <form onsubmit="handleSaveExam(event)" class="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-4">
+            <h4 class="font-bold text-slate-800 text-sm flex items-center gap-2">
+              <i class="fas fa-plus-circle text-indigo-600"></i> Tambah / Edit Jadwal Ujian
+            </h4>
+
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Mata Pelajaran</label>
+                <input type="text" id="formSubject" required placeholder="Matematika / Informatika" class="w-full px-3 py-1.5 rounded border border-slate-300 text-xs">
+              </div>
+
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Tanggal Pelaksanaan</label>
+                <input type="date" id="formDate" required class="w-full px-3 py-1.5 rounded border border-slate-300 text-xs">
+              </div>
+
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">PIN Ujian (4 Digit)</label>
+                <input type="text" id="formPin" required maxlength="6" placeholder="1234" class="w-full px-3 py-1.5 rounded border border-slate-300 text-xs font-mono">
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Jam Mulai</label>
+                <input type="time" id="formStartTime" required class="w-full px-3 py-1.5 rounded border border-slate-300 text-xs">
+              </div>
+
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Jam Selesai</label>
+                <input type="time" id="formEndTime" required class="w-full px-3 py-1.5 rounded border border-slate-300 text-xs">
+              </div>
+
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Durasi Timer (Menit)</label>
+                <input type="number" id="formDuration" required min="5" value="60" class="w-full px-3 py-1.5 rounded border border-slate-300 text-xs">
+              </div>
+            </div>
+
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 mb-1">Link Google Form Soal</label>
+              <input type="url" id="formUrl" required placeholder="https://docs.google.com/forms/d/e/.../viewform" class="w-full px-3 py-1.5 rounded border border-slate-300 text-xs">
+            </div>
+
+            <div class="flex justify-end">
+              <button type="submit" class="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold px-4 py-2 rounded text-xs transition flex items-center gap-1.5">
+                <i class="fas fa-save"></i> Simpan Jadwal Ujian
+              </button>
+            </div>
+          </form>
+
+          <div>
+            <h4 class="font-bold text-slate-800 text-sm mb-3">Daftar Mata Pelajaran Aktif</h4>
+            <div class="overflow-x-auto border border-slate-200 rounded-lg">
+              <table class="w-full text-xs text-left text-slate-600">
+                <thead class="bg-slate-100 uppercase text-[10px] text-slate-500 font-semibold border-b">
+                  <tr>
+                    <th class="p-2.5">Mapel</th>
+                    <th class="p-2.5">Tanggal</th>
+                    <th class="p-2.5">Waktu</th>
+                    <th class="p-2.5">Durasi</th>
+                    <th class="p-2.5">PIN</th>
+                    <th class="p-2.5 text-center">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody id="tableExamList" class="divide-y divide-slate-200"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 2: WEBHOOK -->
+        <div id="tabContentWebhook" class="hidden space-y-4">
+          <div class="bg-emerald-50 border border-emerald-200 p-4 rounded-xl space-y-2 text-xs text-emerald-900">
+            <h4 class="font-bold flex items-center gap-2 text-sm">
+              <i class="fas fa-link text-emerald-600"></i> Pengaturan Webhook Google Sheets
+            </h4>
+            <p>Masukkan URL Web App dari Google Apps Script untuk merekam setiap pelanggaran siswa langsung ke spreadsheet Anda secara otomatis.</p>
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">Google Apps Script Web App URL</label>
+            <div class="flex gap-2">
+              <input type="url" id="inputWebhookUrl" placeholder="https://script.google.com/macros/s/.../exec" class="flex-grow px-3 py-2 border border-slate-300 rounded text-xs outline-none focus:ring-2 focus:ring-indigo-500">
+              <button onclick="saveWebhookUrl()" class="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded text-xs font-semibold">Simpan</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 3: LOGS -->
+        <div id="tabContentLogs" class="hidden space-y-3">
+          <div class="flex justify-between items-center">
+            <h4 class="font-bold text-slate-800 text-sm">Catatan Pelanggaran Lokal</h4>
+            <button onclick="exportLogsToCSV()" class="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded text-xs font-semibold flex items-center gap-1.5">
+              <i class="fas fa-file-csv"></i> Download Rekap CSV
+            </button>
+          </div>
+
+          <div class="overflow-x-auto border border-slate-200 rounded-lg max-h-60">
+            <table class="w-full text-xs text-left text-slate-600">
+              <thead class="bg-slate-100 uppercase text-[10px] text-slate-500 font-semibold border-b sticky top-0">
+                <tr>
+                  <th class="p-2">Waktu</th>
+                  <th class="p-2">Nama</th>
+                  <th class="p-2">NISN</th>
+                  <th class="p-2">Mapel</th>
+                  <th class="p-2">Pelanggaran</th>
+                </tr>
+              </thead>
+              <tbody id="tableLogsList" class="divide-y divide-slate-200"></tbody>
+            </table>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL ENTER PIN UJIAN & MOBILE INSTRUCTION -->
+  <div id="modalEnterPin" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm hidden items-center justify-center z-50 p-4">
+    <div class="bg-white rounded-xl shadow-2xl max-w-sm w-full p-6 text-center border border-slate-200">
+      <div class="w-12 h-12 bg-indigo-100 text-indigo-700 rounded-full flex items-center justify-center mx-auto mb-3 text-xl">
+        <i class="fas fa-key"></i>
+      </div>
+      <h3 class="font-bold text-slate-800 text-base mb-1" id="pinModalSubject">Masukkan PIN Ujian</h3>
+      <p class="text-xs text-slate-500 mb-3">Minta PIN token ujian kepada pengawas / guru</p>
+
+      <div class="bg-amber-50 border border-amber-200 text-amber-900 p-2.5 rounded-lg text-left text-[11px] mb-4 space-y-1">
+        <div class="font-bold flex items-center gap-1"><i class="fas fa-mobile-screen"></i> Khusus Pengguna HP:</div>
+        <div>Aktifkan fitur <strong>"Sematkan Aplikasi / Pin App"</strong> di HP Anda agar tombol Home/Back terkunci total selama ujian.</div>
+      </div>
+
+      <form onsubmit="confirmExamPin(event)" class="space-y-3">
+        <input type="text" id="inputExamPin" required maxlength="6" placeholder="PIN 4-6 Digit" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-center font-mono tracking-widest text-lg focus:ring-2 focus:ring-indigo-500 outline-none">
+        <div class="flex gap-2">
+          <button type="button" onclick="closePinModal()" class="w-1/2 bg-slate-200 hover:bg-slate-300 text-slate-700 font-semibold py-2 rounded-lg text-xs">Batal</button>
+          <button type="submit" class="w-1/2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2 rounded-lg text-xs">Mulai Ujian</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- LOCKDOWN OVERLAY -->
+  <div id="lockdownOverlay" class="fixed inset-0 bg-red-950/95 text-white hidden flex-col items-center justify-center z-50 p-6 text-center">
+    <div class="w-20 h-20 bg-red-600 text-white rounded-full flex items-center justify-center mb-4 text-3xl animate-bounce">
+      <i class="fas fa-lock"></i>
+    </div>
+    <h2 class="text-2xl font-bold mb-2">UJIAN TERKUNCI!</h2>
+    <p class="text-sm text-red-200 max-w-md mb-6">
+      Sistem mendeteksi bahwa Anda mencoba keluar dari layar penuh, menggunakan tombol pintas, atau berpindah aplikasi.
+    </p>
+
+    <div class="bg-red-900/60 border border-red-700 p-4 rounded-xl max-w-xs w-full space-y-3">
+      <p class="text-xs font-semibold text-red-300 uppercase">Minta Guru Membuka Kunci</p>
+      <input type="password" id="inputUnlockPin" placeholder="PIN Kunci Guru" class="w-full px-3 py-2 bg-slate-900 border border-red-600 rounded text-center text-sm font-mono text-white outline-none">
+      <button onclick="unlockExam()" class="w-full bg-red-600 hover:bg-red-500 text-white font-semibold py-2 rounded text-xs transition">
+        Buka Kunci Layar
+      </button>
+    </div>
+  </div>
+
+  <script>
+    let currentStudent = { name: '', nisn: '' };
+    let selectedExamId = null;
+    let activeExamData = null;
+    let violationCount = 0;
+    let timerInterval = null;
+    let isExamActive = false;
+    let isIframeFocused = false;
+    let wakeLock = null;
+
+    const STORAGE_EXAMS = 'examshield_exams_list';
+    const STORAGE_WEBHOOK = 'examshield_webhook_url';
+    const STORAGE_LOGS = 'examshield_logs';
+
+    window.addEventListener('DOMContentLoaded', () => {
+      loadInitialData();
+      setupSecurityListeners();
+    });
+
+    function loadInitialData() {
+      if (!localStorage.getItem(STORAGE_EXAMS)) {
+        const dummyExams = [
+          {
+            id: 'exam_1',
+            subject: 'Informatika & Komputer',
+            date: new Date().toISOString().split('T')[0],
+            startTime: '07:00',
+            endTime: '16:00',
+            duration: 60,
+            pin: '1234',
+            url: 'https://docs.google.com/forms/d/e/1FAIpQLSc_Example/viewform'
+          }
+        ];
+        localStorage.setItem(STORAGE_EXAMS, JSON.stringify(dummyExams));
+      }
+    }
+
+    function handleStudentLogin(e) {
+      e.preventDefault();
+      const name = document.getElementById('inputStudentName').value.trim();
+      const nisn = document.getElementById('inputStudentNisn').value.trim();
+
+      if (!name || !nisn) return;
+
+      currentStudent = { name, nisn };
+      document.getElementById('badgeStudentName').innerText = name;
+      document.getElementById('badgeStudentNisn').innerText = nisn;
+      document.getElementById('studentInfoBadge').classList.remove('hidden');
+
+      document.getElementById('stepStudentLogin').classList.add('hidden');
+      document.getElementById('stepSelectExam').classList.remove('hidden');
+      document.getElementById('stepSelectExam').classList.add('flex');
+
+      renderStudentExamCards();
+    }
+
+    function logoutStudent() {
+      currentStudent = { name: '', nisn: '' };
+      document.getElementById('studentInfoBadge').classList.add('hidden');
+      document.getElementById('stepSelectExam').classList.add('hidden');
+      document.getElementById('stepSelectExam').classList.remove('flex');
+      document.getElementById('stepStudentLogin').classList.remove('hidden');
+    }
+
+    function renderStudentExamCards() {
+      const container = document.getElementById('examCardList');
+      container.innerHTML = '';
+
+      const exams = JSON.parse(localStorage.getItem(STORAGE_EXAMS) || '[]');
+
+      if (exams.length === 0) {
+        container.innerHTML = `<div class="col-span-2 text-center py-8 text-slate-500 text-sm">Belum ada mata pelajaran ujian yang ditambahkan oleh guru.</div>`;
+        return;
+      }
+
+      exams.forEach(exam => {
+        const card = document.createElement('div');
+        card.className = 'bg-white border border-slate-200 rounded-xl p-5 shadow-sm hover:shadow-md transition flex flex-col justify-between space-y-4';
+        
+        card.innerHTML = `
+          <div>
+            <div class="flex justify-between items-start mb-2">
+              <span class="bg-indigo-100 text-indigo-700 text-xs font-bold px-2.5 py-1 rounded-md uppercase">${exam.subject}</span>
+              <span class="text-xs text-slate-400 font-mono"><i class="fas fa-stopwatch me-1"></i>${exam.duration} Menit</span>
+            </div>
+            <h3 class="font-bold text-slate-800 text-base mb-1">${exam.subject}</h3>
+            <div class="text-xs text-slate-500 space-y-1">
+              <div><i class="fas fa-calendar-day w-4 text-indigo-500"></i> Tanggal: <strong>${exam.date}</strong></div>
+              <div><i class="fas fa-clock w-4 text-indigo-500"></i> Jam: <strong>${exam.startTime} - ${exam.endTime} WIB</strong></div>
+            </div>
+          </div>
+
+          <button onclick="openPinModal('${exam.id}')" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5 rounded-lg text-xs transition flex items-center justify-center gap-1.5">
+            <i class="fas fa-right-to-bracket"></i> Masuk Ujian
+          </button>
+        `;
+        container.appendChild(card);
+      });
+    }
+
+    function openPinModal(examId) {
+      selectedExamId = examId;
+      const exams = JSON.parse(localStorage.getItem(STORAGE_EXAMS) || '[]');
+      activeExamData = exams.find(e => e.id === examId);
+
+      if (!activeExamData) return;
+
+      document.getElementById('pinModalSubject').innerText = activeExamData.subject;
+      document.getElementById('inputExamPin').value = '';
+      document.getElementById('modalEnterPin').classList.remove('hidden');
+      document.getElementById('modalEnterPin').classList.add('flex');
+    }
+
+    function closePinModal() {
+      document.getElementById('modalEnterPin').classList.add('hidden');
+      document.getElementById('modalEnterPin').classList.remove('flex');
+    }
+
+    function confirmExamPin(e) {
+      e.preventDefault();
+      const enteredPin = document.getElementById('inputExamPin').value.trim();
+
+      if (enteredPin !== activeExamData.pin) {
+        alert('PIN Ujian salah! Silakan tanyakan kepada pengawas/guru.');
+        return;
+      }
+
+      closePinModal();
+      startExamSession();
+    }
+
+    async function startExamSession() {
+      requestFullScreen();
+
+      if ('keyboard' in navigator && 'lock' in navigator.keyboard) {
+        try {
+          await navigator.keyboard.lock(["Escape", "Tab", "AltLeft", "AltRight", "MetaLeft", "MetaRight"]);
+        } catch (err) {}
+      }
+
+      if ('wakeLock' in navigator) {
+        try {
+          wakeLock = await navigator.wakeLock.request('screen');
+        } catch (err) {}
+      }
+
+      document.getElementById('stepSelectExam').classList.add('hidden');
+      document.getElementById('stepSelectExam').classList.remove('flex');
+      document.getElementById('stepExamArea').classList.remove('hidden');
+      document.getElementById('stepExamArea').classList.add('flex');
+
+      document.getElementById('examSubjectBadge').innerText = activeExamData.subject;
+      document.getElementById('examTitleDisplay').innerText = `Ujian Online - ${activeExamData.subject}`;
+      document.getElementById('examIframe').src = activeExamData.url;
+
+      violationCount = 0;
+      document.getElementById('examViolationCount').innerText = '0';
+      isExamActive = true;
+
+      startTimer(activeExamData.duration * 60);
+    }
+
+    function startTimer(secondsLeft) {
+      clearInterval(timerInterval);
+      const display = document.getElementById('examTimerDisplay');
+
+      timerInterval = setInterval(() => {
+        if (secondsLeft <= 0) {
+          clearInterval(timerInterval);
+          display.innerText = "WAKTU HABIS";
+          alert('Waktu ujian telah habis! Silakan kirimkan jawaban Google Form Anda.');
+          return;
+        }
+
+        const hrs = Math.floor(secondsLeft / 3600);
+        const mins = Math.floor((secondsLeft % 3600) / 60);
+        const secs = secondsLeft % 60;
+
+        display.innerText = `${hrs.toString().padStart(2,'0')}:${mins.toString().padStart(2,'0')}:${secs.toString().padStart(2,'0')}`;
+        secondsLeft--;
+      }, 1000);
+    }
+
+    // KELUAR UJIAN SISWA
+    function openExitExamModal() {
+      document.getElementById('inputExitPin').value = '';
+      document.getElementById('modalExitExam').classList.remove('hidden');
+      document.getElementById('modalExitExam').classList.add('flex');
+    }
+
+    function closeExitExamModal() {
+      document.getElementById('modalExitExam').classList.add('hidden');
+      document.getElementById('modalExitExam').classList.remove('flex');
+    }
+
+    async function confirmExitExam(e) {
+      e.preventDefault();
+      const pin = document.getElementById('inputExitPin').value.trim();
+
+      if (pin === 'Guru123') {
+        closeExitExamModal();
+        exitExamSession();
+      } else {
+        alert('PIN Guru Salah! Konfirmasi dengan pengawas Anda.');
+      }
+    }
+
+    function exitExamSession() {
+      isExamActive = false;
+      clearInterval(timerInterval);
+
+      // Release Locks
+      if (document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+      }
+      if ('keyboard' in navigator && 'unlock' in navigator.keyboard) {
+        navigator.keyboard.unlock();
+      }
+      if (wakeLock !== null) {
+        wakeLock.release().then(() => { wakeLock = null; });
+      }
+
+      document.getElementById('examIframe').src = 'about:blank';
+      document.getElementById('stepExamArea').classList.add('hidden');
+      document.getElementById('stepExamArea').classList.remove('flex');
+      document.getElementById('stepSelectExam').classList.remove('hidden');
+      document.getElementById('stepSelectExam').classList.add('flex');
+
+      alert('Anda berhasil keluar dari sesi ujian.');
+    }
+
+    function setupSecurityListeners() {
+      const iframe = document.getElementById('examIframe');
+      iframe.addEventListener('mouseenter', () => { isIframeFocused = true; });
+      iframe.addEventListener('mouseleave', () => { isIframeFocused = false; });
+
+      window.addEventListener('blur', () => {
+        if (isExamActive) {
+          if (document.activeElement === iframe || isIframeFocused) {
+            return;
+          }
+          recordViolation('Berpindah Tab / Aplikasi / Alt+Tab');
+          triggerLockdown();
+        }
+      });
+
+      window.addEventListener('focus', () => {
+        isIframeFocused = false;
+      });
+
+      document.addEventListener('fullscreenchange', () => {
+        if (isExamActive && !document.fullscreenElement) {
+          recordViolation('Keluar dari Layar Penuh (Fullscreen)');
+          triggerLockdown();
+        }
+      });
+
+      document.addEventListener('visibilitychange', () => {
+        if (isExamActive && document.hidden) {
+          recordViolation('Membuka Tab Baru / Beralih Aplikasi');
+          triggerLockdown();
+        }
+      });
+
+      window.addEventListener('keydown', (e) => {
+        if (isExamActive) {
+          if (
+            e.key === 'Alt' || e.key === 'Meta' || e.key === 'Tab' || e.key === 'F12' ||
+            (e.altKey && e.key === 'Tab') ||
+            (e.ctrlKey && e.shiftKey && (e.key === 'I' || e.key === 'J' || e.key === 'C')) || 
+            (e.ctrlKey && (e.key === 'c' || e.key === 'v' || e.key === 'u' || e.key === 'a' || e.key === 's' || e.key === 'p'))
+          ) {
+            e.preventDefault();
+            e.stopPropagation();
+            recordViolation('Menekan Tombol Pintas Terlarang (' + e.key + ')');
+            triggerLockdown();
+            return false;
+          }
+        }
+      }, true);
+    }
+
+    function triggerLockdown() {
+      document.getElementById('lockdownOverlay').classList.remove('hidden');
+      document.getElementById('lockdownOverlay').classList.add('flex');
+    }
+
+    async function unlockExam() {
+      const pin = document.getElementById('inputUnlockPin').value.trim();
+      if (pin === 'Guru123') {
+        document.getElementById('inputUnlockPin').value = '';
+        document.getElementById('lockdownOverlay').classList.add('hidden');
+        document.getElementById('lockdownOverlay').classList.remove('flex');
+        
+        requestFullScreen();
+
+        if ('keyboard' in navigator && 'lock' in navigator.keyboard) {
+          try {
+            await navigator.keyboard.lock(["Escape", "Tab", "AltLeft", "AltRight", "MetaLeft", "MetaRight"]);
+          } catch (e) {}
+        }
+      } else {
+        alert('PIN Pembuka Kunci Salah!');
+      }
+    }
+
+    function recordViolation(type) {
+      violationCount++;
+      document.getElementById('examViolationCount').innerText = violationCount;
+
+      const logEntry = {
+        timestamp: new Date().toLocaleString('id-ID'),
+        studentName: currentStudent.name,
+        nisn: currentStudent.nisn,
+        subject: activeExamData ? activeExamData.subject : '-',
+        violationType: type,
+        totalViolations: violationCount
+      };
+
+      const logs = JSON.parse(localStorage.getItem(STORAGE_LOGS) || '[]');
+      logs.push(logEntry);
+      localStorage.setItem(STORAGE_LOGS, JSON.stringify(logs));
+
+      const webhookUrl = localStorage.getItem(STORAGE_WEBHOOK);
+      if (webhookUrl) {
+        fetch(webhookUrl, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(logEntry)
+        }).catch(err => console.error('Webhook Error:', err));
+      }
+    }
+
+    function requestFullScreen() {
+      const elem = document.documentElement;
+      if (elem.requestFullscreen) elem.requestFullscreen();
+      else if (elem.webkitRequestFullscreen) elem.webkitRequestFullscreen();
+      else if (elem.msRequestFullscreen) elem.msRequestFullscreen();
+    }
+
+    function openTeacherAuthModal() {
+      document.getElementById('modalTeacherAuth').classList.remove('hidden');
+      document.getElementById('modalTeacherAuth').classList.add('flex');
+    }
+
+    function closeTeacherAuthModal() {
+      document.getElementById('modalTeacherAuth').classList.add('hidden');
+      document.getElementById('modalTeacherAuth').classList.remove('flex');
+    }
+
+    function handleTeacherLogin(e) {
+      e.preventDefault();
+      const user = document.getElementById('teacherUser').value.trim().toLowerCase();
+      const pass = document.getElementById('teacherPass').value.trim();
+
+      if ((user === 'guru' || user === 'guru123') && pass === 'Guru123') {
+        closeTeacherAuthModal();
+        openTeacherPanel();
+      } else {
+        alert('Username atau Password Guru Salah!');
+      }
+    }
+
+    function openTeacherPanel() {
+      document.getElementById('modalTeacherPanel').classList.remove('hidden');
+      document.getElementById('modalTeacherPanel').classList.add('flex');
+      renderTeacherExamTable();
+      renderTeacherLogsTable();
+      document.getElementById('inputWebhookUrl').value = localStorage.getItem(STORAGE_WEBHOOK) || '';
+    }
+
+    function closeTeacherPanel() {
+      document.getElementById('modalTeacherPanel').classList.add('hidden');
+      document.getElementById('modalTeacherPanel').classList.remove('flex');
+      if (!isExamActive) renderStudentExamCards();
+    }
+
+    function switchTeacherTab(tab) {
+      document.getElementById('tabContentExams').classList.add('hidden');
+      document.getElementById('tabContentWebhook').classList.add('hidden');
+      document.getElementById('tabContentLogs').classList.add('hidden');
+
+      document.getElementById('btnTabExams').className = "pb-2 px-1 text-slate-500 font-medium text-sm";
+      document.getElementById('btnTabWebhook').className = "pb-2 px-1 text-slate-500 font-medium text-sm";
+      document.getElementById('btnTabLogs').className = "pb-2 px-1 text-slate-500 font-medium text-sm";
+
+      if (tab === 'exams') {
+        document.getElementById('tabContentExams').classList.remove('hidden');
+        document.getElementById('btnTabExams').className = "pb-2 px-1 font-bold text-indigo-600 border-b-2 border-indigo-600 text-sm";
+      } else if (tab === 'webhook') {
+        document.getElementById('tabContentWebhook').classList.remove('hidden');
+        document.getElementById('btnTabWebhook').className = "pb-2 px-1 font-bold text-indigo-600 border-b-2 border-indigo-600 text-sm";
+      } else if (tab === 'logs') {
+        document.getElementById('tabContentLogs').classList.remove('hidden');
+        document.getElementById('btnTabLogs').className = "pb-2 px-1 font-bold text-indigo-600 border-b-2 border-indigo-600 text-sm";
+      }
+    }
+
+    function handleSaveExam(e) {
+      e.preventDefault();
+      const subject = document.getElementById('formSubject').value.trim();
+      const date = document.getElementById('formDate').value;
+      const startTime = document.getElementById('formStartTime').value;
+      const endTime = document.getElementById('formEndTime').value;
+      const duration = parseInt(document.getElementById('formDuration').value);
+      const pin = document.getElementById('formPin').value.trim();
+      const url = document.getElementById('formUrl').value.trim();
+
+      const newExam = {
+        id: 'exam_' + Date.now(),
+        subject, date, startTime, endTime, duration, pin, url
+      };
+
+      const exams = JSON.parse(localStorage.getItem(STORAGE_EXAMS) || '[]');
+      exams.push(newExam);
+      localStorage.setItem(STORAGE_EXAMS, JSON.stringify(exams));
+
+      alert('Jadwal Ujian berhasil disimpan!');
+      renderTeacherExamTable();
+    }
+
+    function deleteExam(id) {
+      if (confirm('Apakah Anda yakin ingin menghapus jadwal ujian ini?')) {
+        let exams = JSON.parse(localStorage.getItem(STORAGE_EXAMS) || '[]');
+        exams = exams.filter(e => e.id !== id);
+        localStorage.setItem(STORAGE_EXAMS, JSON.stringify(exams));
+        renderTeacherExamTable();
+      }
+    }
+
+    function renderTeacherExamTable() {
+      const tbody = document.getElementById('tableExamList');
+      tbody.innerHTML = '';
+      const exams = JSON.parse(localStorage.getItem(STORAGE_EXAMS) || '[]');
+
+      exams.forEach(e => {
+        const tr = document.createElement('tr');
+        tr.className = "hover:bg-slate-50";
+        tr.innerHTML = `
+          <td class="p-2.5 font-bold text-slate-800">${e.subject}</td>
+          <td class="p-2.5">${e.date}</td>
+          <td class="p-2.5 font-mono">${e.startTime} - ${e.endTime}</td>
+          <td class="p-2.5">${e.duration} mnt</td>
+          <td class="p-2.5 font-mono font-bold text-indigo-600">${e.pin}</td>
+          <td class="p-2.5 text-center">
+            <button onclick="deleteExam('${e.id}')" class="text-red-600 hover:text-red-800 font-semibold text-xs">
+              <i class="fas fa-trash"></i> Hapus
+            </button>
+          </td>
+        `;
+        tbody.appendChild(tr);
+      });
+    }
+
+    function saveWebhookUrl() {
+      const url = document.getElementById('inputWebhookUrl').value.trim();
+      localStorage.setItem(STORAGE_WEBHOOK, url);
+      alert('URL Webhook Google Sheets berhasil disimpan!');
+    }
+
+    function renderTeacherLogsTable() {
+      const tbody = document.getElementById('tableLogsList');
+      tbody.innerHTML = '';
+      const logs = JSON.parse(localStorage.getItem(STORAGE_LOGS) || '[]');
+
+      logs.reverse().forEach(log => {
+        const tr = document.createElement('tr');
+        tr.className = "hover:bg-slate-50";
+        tr.innerHTML = `
+          <td class="p-2 font-mono text-[11px]">${log.timestamp}</td>
+          <td class="p-2 font-medium">${log.studentName}</td>
+          <td class="p-2 font-mono">${log.nisn}</td>
+          <td class="p-2">${log.subject}</td>
+          <td class="p-2 text-red-600 font-semibold">${log.violationType}</td>
+        `;
+        tbody.appendChild(tr);
+      });
+    }
+
+    function exportLogsToCSV() {
+      const logs = JSON.parse(localStorage.getItem(STORAGE_LOGS) || '[]');
+      if (logs.length === 0) {
+        alert('Belum ada data pelanggaran untuk diunduh.');
+        return;
+      }
+
+      let csv = 'Waktu,Nama Siswa,NISN,Mata Pelajaran,Jenis Pelanggaran,Total Pelanggaran\n';
+      logs.forEach(row => {
+        csv += `"${row.timestamp}","${row.studentName}","${row.nisn}","${row.subject}","${row.violationType}","${row.totalViolations}"\n`;
+      });
+
+      const blob = new Blob([csv], { type: 'text/csv' });
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Rekap_Pelanggaran_Ujian_${new Date().toISOString().split('T')[0]}.csv`;
+      a.click();
+    }
+  </script>
+</body>
+</html>
