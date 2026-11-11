@@ -191,6 +191,8 @@ Catatan penting:
 - Segera ganti password superadmin/guru lewat `/admin`, lalu ganti nilai di
   `.deploy-credentials.txt` agar deploy berikutnya memakai nilai baru.
 - URL Google Form bawaan masih placeholder. Ganti dari `/admin` setelah login.
+- Jika memakai domain kustom, ubah `ORIGIN` di `scripts/deploy-production.sh`
+  menjadi domain tersebut lalu deploy ulang.
 
 ## Struktur penting
 
