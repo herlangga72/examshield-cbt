@@ -10,6 +10,7 @@
 	import TeacherAuthModal from '#lib/components/TeacherAuthModal.svelte';
 	import TeacherPanel from '#lib/components/TeacherPanel.svelte';
 	import { createProctor } from '#lib/proctoring.js';
+	import { formatDuration, secondsRemaining } from '#lib/exam-timer.js';
 
 	let { data } = $props();
 
@@ -71,17 +72,6 @@
 	let timerDisplay = $derived(
 		isExamActive && secondsLeft <= 0 ? 'WAKTU HABIS' : formatDuration(secondsLeft)
 	);
-
-	/**
-	 * @param {number} totalSeconds
-	 */
-	function formatDuration(totalSeconds) {
-		const safe = Math.max(0, Math.floor(totalSeconds));
-		const hrs = Math.floor(safe / 3600);
-		const mins = Math.floor((safe % 3600) / 60);
-		const secs = safe % 60;
-		return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-	}
 
 	/**
 	 * Small fetch helper that throws the server's Indonesian error message.
@@ -193,7 +183,7 @@
 	 */
 	function syncTimer() {
 		if (!isExamActive) return;
-		secondsLeft = Math.max(0, Math.ceil((examDeadline - Date.now()) / 1000));
+		secondsLeft = secondsRemaining(examDeadline);
 
 		if (secondsLeft <= 0 && !timeUpNotified) {
 			timeUpNotified = true;
@@ -556,7 +546,7 @@
 	<title>ExamShield - CBT Portal (Max-Lock Edition)</title>
 </svelte:head>
 
-<div class="bg-slate-100 min-h-screen text-slate-800 flex flex-col font-sans overflow-x-hidden">
+<div class="bg-slate-100 min-h-[100dvh] text-slate-800 flex flex-col font-sans overflow-x-hidden">
 	<Header {student} {isTeacher} onOpenTeacher={openTeacher} />
 
 	<main class="flex-grow flex flex-col p-4 md:p-6 max-w-7xl mx-auto w-full relative">
@@ -579,7 +569,7 @@
 
 {#if noticeMessage}
 	<div
-		class="fixed bottom-5 left-1/2 z-[80] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 rounded-lg px-4 py-2.5 text-sm font-semibold text-white shadow-xl {noticeLevel === 'danger'
+		class="fixed bottom-[calc(1.25rem+env(safe-area-inset-bottom))] left-1/2 z-[80] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 rounded-lg px-4 py-2.5 text-sm font-semibold text-white shadow-xl {noticeLevel === 'danger'
 			? 'bg-rose-700'
 			: noticeLevel === 'info'
 				? 'bg-slate-700'
