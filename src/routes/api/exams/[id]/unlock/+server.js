@@ -6,7 +6,7 @@ import { examUrl, findExam } from '#lib/server/store.js';
  * @type {import('./$types').RequestHandler}
  */
 export async function POST({ params, request }) {
-	const exam = findExam(params.id);
+	const exam = await findExam(params.id);
 	if (!exam) {
 		return json({ message: 'Jadwal ujian tidak ditemukan.' }, { status: 404 });
 	}
@@ -24,10 +24,10 @@ export async function POST({ params, request }) {
 		return json({ message: 'PIN ujian salah! Silakan tanyakan kepada pengawas/guru.' }, { status: 403 });
 	}
 
-	const url = examUrl(exam);
+	const url = await examUrl(exam);
 	if (!url) {
 		return json(
-			{ message: 'URL Google Form belum dikonfigurasi. Isi GOOGLE_FORM_URL di file .env.' },
+			{ message: 'URL Google Form belum dikonfigurasi. Atur dari dashboard superadmin.' },
 			{ status: 500 }
 		);
 	}

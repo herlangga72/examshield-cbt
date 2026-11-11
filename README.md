@@ -1,24 +1,33 @@
-# ExamShield CBT (SvelteKit + SSR)
+# ExamShield CBT (SvelteKit + SSR + Firestore)
 
-Versi SvelteKit dari portal CBT `CBT SMK Harapan.html`, dengan **server-side rendering (SSR)** dan URL Google Form yang disimpan di `.env` (server-only), bukan di dalam kode atau HTML.
+Portal CBT dengan SvelteKit SSR, Firebase/Firestore, multi akun guru, password Argon2id, dan dashboard superadmin untuk mengatur password serta URL Google Form global.
 
 ## Fitur
 
-- SSR penuh: halaman, header, form login siswa, dan data ujian dirender di server.
-- URL Google Form hanya ada di server. URL baru dikirim ke browser setelah siswa memasukkan PIN ujian yang benar.
-- Jadwal ujian dan log pelanggaran disimpan di server (`data/store.json`), bukan `localStorage`, sehingga semua perangkat melihat data yang sama.
-- Login guru divalidasi di server dengan cookie sesi bertanda tangan (HMAC), bukan kredensial hardcoded di browser.
-- PIN keluar ujian / buka lockdown divalidasi di server.
-- Webhook Google Sheets dikirim dari server, sehingga bebas masalah CORS.
-- Fitur anti-cheat tetap dipertahankan: fullscreen, keyboard lock, deteksi pindah tab, lockdown overlay, dan pencatatan pelanggaran.
-- Timer ujian, rekap pelanggaran, dan ekspor CSV.
+- SSR penuh: halaman, login siswa, login guru, dan dashboard admin dirender di server.
+- Multi akun guru dan superadmin. Password disimpan sebagai hash **Argon2id**, bukan plaintext.
+- Sesi login memakai cookie bertanda tangan HMAC dan divalidasi ulang ke database pada setiap request. Menonaktifkan atau menghapus akun langsung memutus sesinya.
+- Dashboard superadmin di `/admin`:
+  - tambah akun guru atau superadmin,
+  - ubah password akun mana pun,
+  - aktifkan/nonaktifkan akun,
+  - ubah role,
+  - hapus akun,
+  - ubah URL Google Form global.
+- URL Google Form global disimpan di database dan bisa diubah kapan saja tanpa restart.
+- URL form baru dikirim ke browser setelah PIN ujian benar. HTML SSR tidak memuat URL maupun PIN.
+- Jadwal ujian, log pelanggaran, akun, dan pengaturan disimpan di Firestore. Untuk development tanpa Firebase, tersedia fallback JSON lokal.
+- Webhook Google Sheets dikirim dari server, jadi tidak terkena CORS.
+- Anti-cheat tetap ada: fullscreen, keyboard lock, deteksi pindah tab, lockdown, timer, dan rekap CSV.
 
 ## Menjalankan
+
+Butuh Node.js 22 atau lebih baru.
 
 ```bash
 npm install
 cp .env.example .env
-# edit .env, isi GOOGLE_FORM_URL dan kredensial
+# edit .env
 npm run dev
 ```
 
@@ -31,55 +40,135 @@ npm run build
 npm start
 ```
 
-`npm start` menjalankan `node --env-file-if-exists=.env build` (Node 22.9+). Di server produksi, pastikan variabel `.env` tersedia sebagai environment variable.
+`npm start` menjalankan `node --env-file-if-exists=.env build`.
+
+## Akun awal
+
+Dibuat otomatis **hanya saat database pertama kali di-seed**:
+
+| Akun | Username | Password |
+| --- | --- | --- |
+| Superadmin | `superadmin` | `SuperAdmin123` |
+| Guru | `guru` | `Guru123` |
+| PIN ujian default | - | `1234` |
+| PIN keluar / buka kunci | - | `Guru123` |
+
+Setelah database terisi, nilai akun di `.env` tidak lagi menimpa database. Ubah password lewat `/admin`.
 
 ## Konfigurasi `.env`
 
 | Variable | Wajib | Keterangan |
 | --- | --- | --- |
-| `GOOGLE_FORM_URL` | Ya | URL Google Form soal. Hanya dibaca di server. |
-| `DEFAULT_EXAM_PIN` | Tidak | PIN ujian bawaan (default `1234`). |
-| `TEACHER_USERNAME` | Tidak | Username panel guru (default `guru`). |
-| `TEACHER_PASSWORD` | Tidak | Password panel guru (default `Guru123`). |
-| `EXIT_PIN` | Tidak | PIN guru untuk keluar ujian / buka lockdown (default `Guru123`). |
-| `SESSION_SECRET` | Disarankan | Secret untuk menandatangani cookie sesi guru. Ganti di produksi. |
-| `GOOGLE_SHEETS_WEBHOOK_URL` | Tidak | URL Web App Google Apps Script untuk rekap pelanggaran. Bisa juga diisi dari panel guru. |
-| `DATA_DIR` | Tidak | Lokasi penyimpanan JSON. Default `./data`. |
+| `GOOGLE_FORM_URL` | Tidak | URL awal Google Form global. Bisa diganti dari `/admin`. |
+| `DEFAULT_EXAM_PIN` | Tidak | PIN ujian bawaan. |
+| `TEACHER_USERNAME` / `TEACHER_PASSWORD` | Tidak | Akun guru awal saat seed pertama. |
+| `SUPERADMIN_USERNAME` / `SUPERADMIN_PASSWORD` | Tidak | Akun superadmin awal saat seed pertama. |
+| `EXIT_PIN` | Tidak | PIN guru untuk keluar ujian atau membuka lockdown. |
+| `SESSION_SECRET` | Disarankan | Secret HMAC untuk cookie sesi. Wajib diganti di produksi. |
+| `GOOGLE_SHEETS_WEBHOOK_URL` | Tidak | URL Apps Script untuk rekap pelanggaran. |
+| `DATA_DRIVER` | Tidak | `file` atau `firestore`. Kosong = deteksi otomatis. |
+| `FIREBASE_PROJECT_ID` | Ya untuk Firestore | Project ID Firebase. |
+| `FIREBASE_SERVICE_ACCOUNT_PATH` | Salah satu | Path ke file service account JSON. |
+| `FIREBASE_SERVICE_ACCOUNT` | Salah satu | Isi JSON service account dalam satu baris. |
+| `FIREBASE_SERVICE_ACCOUNT_BASE64` | Salah satu | JSON service account yang di-encode base64. |
+| `GOOGLE_APPLICATION_CREDENTIALS` | Alternatif | Application Default Credentials. |
+| `DATA_DIR` | Tidak | Lokasi fallback JSON. Default `./data`. |
 
-Ganti `.env` sebelum deploy, terutama `TEACHER_PASSWORD`, `EXIT_PIN`, dan `SESSION_SECRET`.
+## Menghubungkan Firebase / Firestore
 
-## Bagaimana URL Google Form disembunyikan
+1. Buat project Firebase dan aktifkan **Firestore Database**.
+2. Buat service account di Firebase Console, lalu unduh file JSON.
+3. Isi `.env`:
 
-1. `.env` dibaca lewat `src/env.js` dan `$app/env/private` (modul server-only SvelteKit 3).
-2. `+page.server.js` hanya mengirim data ujian publik (mapel, tanggal, durasi) ke browser. Tidak ada PIN maupun URL.
-3. Saat siswa menekan **Masuk Ujian**, browser mengirim PIN ke `POST /api/exams/[id]/unlock`.
-4. Server memvalidasi PIN, lalu mengembalikan URL Google Form.
-5. URL tersebut baru dipakai sebagai `src` iframe di browser.
+```bash
+DATA_DRIVER=firestore
+FIREBASE_PROJECT_ID=project-id-anda
+FIREBASE_SERVICE_ACCOUNT_PATH=/path/absolut/serviceAccount.json
+```
 
-Catatan: URL tetap harus diketahui browser agar iframe bisa memuat form. Yang dihilangkan adalah URL yang hardcoded/terlihat di source dan HTML awal. Untuk benar-benar mencegah akses langsung, gunakan Google Form dengan pembatasan akses (misalnya hanya akun sekolah tertentu) atau proxy soal sendiri.
+Alternatif tanpa file:
+
+```bash
+FIREBASE_SERVICE_ACCOUNT_BASE64=$(base64 -w0 serviceAccount.json)
+```
+
+4. Deploy aturan Firestore:
+
+```bash
+npm_config_engine_strict=false npx firebase-tools deploy --only firestore:rules
+```
+
+`firestore.rules` menolak semua akses langsung dari browser. Aplikasi hanya mengakses Firestore lewat Admin SDK di server, sehingga service account tidak boleh bocor ke client.
+
+5. Jalankan aplikasi. Koleksi berikut dibuat otomatis:
+
+```
+accounts/{accountId}
+exams/{examId}
+logs/{logId}
+settings/portal
+```
+
+Jika `DATA_DRIVER` dikosongkan, aplikasi otomatis memakai Firestore bila ada salah satu kredensial Firebase/ADC.
+
+### Test dengan emulator
+
+```bash
+npm run db:emulator
+```
+
+Di terminal lain:
+
+```bash
+DATA_DRIVER=firestore \
+FIREBASE_PROJECT_ID=demo-examshield \
+FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 \
+npm run dev
+```
+
+Emulator memakai project demo `demo-examshield` dan tidak membutuhkan kredensial.
+
+## Cara kerja URL Google Form
+
+1. URL global disimpan di `settings/portal.googleFormUrl` (Firestore) atau `data/store.json` (mode file).
+2. `+page.server.js` hanya mengirim data ujian publik. Tidak ada URL atau PIN.
+3. Siswa memasukkan PIN lewat `POST /api/exams/[id]/unlock`.
+4. Server memvalidasi PIN, lalu mengembalikan URL efektif: URL khusus ujian, atau URL global.
+5. URL baru dipakai sebagai `src` iframe di browser.
+
+Catatan: browser tetap perlu mengetahui URL agar iframe bisa memuat form. Untuk proteksi lebih ketat, gunakan pembatasan akses Google Form atau proxy soal sendiri.
 
 ## Struktur penting
 
 ```
+firebase.json                  konfigurasi emulator Firestore
+firestore.rules                tolak akses langsung dari client
 src/
-  env.js                     definisi env server-only
-  hooks.server.js            memuat status login guru ke locals
-  lib/server/store.js        penyimpanan JSON jadwal + log
-  lib/server/auth.js         login guru, cookie, PIN keluar
-  lib/components/*.svelte    UI komponen
-  routes/+page.server.js     load SSR (data ujian publik)
-  routes/+page.svelte        halaman utama
-  routes/api/exams/...       CRUD jadwal + endpoint unlock PIN
-  routes/api/logs/...        pencatatan pelanggaran + webhook
-  routes/api/login|logout    sesi guru
-  routes/api/exit            verifikasi PIN keluar/lockdown
-  routes/api/settings        pengaturan webhook
+  env.js                       definisi env server-only
+  hooks.server.js              validasi sesi multi-akun per request
+  lib/server/accounts.js       CRUD akun + validasi role/password
+  lib/server/password.js       hash/verify Argon2id
+  lib/server/auth.js           cookie sesi + PIN keluar
+  lib/server/store.js          API data ujian/log/pengaturan
+  lib/server/db/index.js       pemilih driver file/firestore
+  lib/server/db/file.js        fallback JSON lokal
+  lib/server/db/firestore.js   driver Firestore
+  lib/components/*.svelte      UI portal
+  routes/+page.server.js       load SSR portal
+  routes/+page.svelte          portal siswa/guru
+  routes/admin/                dashboard superadmin
+  routes/api/exams/...         CRUD ujian + unlock PIN
+  routes/api/logs/...          log pelanggaran + webhook
+  routes/api/login|logout      sesi akun
+  routes/api/exit              verifikasi PIN keluar/lockdown
+  routes/api/admin/...         API akun dan pengaturan superadmin
 ```
 
-## Akun default
+## Keamanan
 
-- Guru: `guru` / `Guru123`
-- PIN ujian bawaan: `1234`
-- PIN keluar / buka kunci: `Guru123`
-
-Semua nilai di atas dapat diubah di `.env`.
+- Password hanya disimpan sebagai hash Argon2id (`memoryCost 19456`, `timeCost 2`, `parallelism 1`).
+- Cookie sesi `httpOnly`, `sameSite=lax`, dan `secure` di produksi.
+- Sesi selalu dicek ulang ke database, jadi akun nonaktif langsung kehilangan akses.
+- Superadmin tidak dapat menghapus, menonaktifkan, atau menurunkan role akunnya sendiri.
+- Minimal satu superadmin aktif harus selalu tersisa.
+- Jangan commit `.env` atau file service account. Keduanya sudah diabaikan `.gitignore`.

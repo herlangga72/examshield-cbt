@@ -1,8 +1,8 @@
 import { json } from '@sveltejs/kit';
-import { clearTeacherCookie } from '#lib/server/auth.js';
+import { clearSessionCookie } from '#lib/server/auth.js';
 
 /** @type {import('./$types').RequestHandler} */
 export function POST({ cookies }) {
-	clearTeacherCookie(cookies);
+	clearSessionCookie(cookies);
 	return json({ ok: true });
 }

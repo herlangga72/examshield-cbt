@@ -1,24 +1,13 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import {
-	EXIT_PIN,
-	SESSION_SECRET,
-	TEACHER_PASSWORD,
-	TEACHER_USERNAME
-} from '$app/env/private';
+import { EXIT_PIN, SESSION_SECRET } from '$app/env/private';
+import { findAccountById, findAccountByUsername } from './accounts.js';
+import { verifyPassword } from './password.js';
 
-const COOKIE_NAME = 'examshield_teacher';
+const COOKIE_NAME = 'examshield_session';
 const SESSION_MAX_AGE = 12 * 60 * 60; // 12 hours
 
 function secret() {
 	return SESSION_SECRET || 'examshield-dev-secret-change-me';
-}
-
-function teacherUsername() {
-	return TEACHER_USERNAME || 'guru';
-}
-
-function teacherPassword() {
-	return TEACHER_PASSWORD || 'Guru123';
 }
 
 export function exitPin() {
@@ -41,54 +30,78 @@ function safeEqual(a, b) {
 	return timingSafeEqual(bufA, bufB);
 }
 
-/** @param {string} username */
-function createToken(username) {
-	const payload = JSON.stringify({ u: username, t: Date.now() });
+/**
+ * @param {{ id:string, username:string, role:string }} account
+ */
+function createToken(account) {
+	const payload = JSON.stringify({
+		i: account.id,
+		u: account.username,
+		r: account.role,
+		t: Date.now()
+	});
 	const encoded = Buffer.from(payload, 'utf8').toString('base64url');
 	return `${encoded}.${sign(encoded)}`;
 }
 
 /** @param {string | undefined} token */
 function verifyToken(token) {
-	if (!token) return false;
+	if (!token) return null;
 	const [encoded, signature] = token.split('.');
-	if (!encoded || !signature) return false;
-	if (!safeEqual(signature, sign(encoded))) return false;
+	if (!encoded || !signature) return null;
+	if (!safeEqual(signature, sign(encoded))) return null;
 
 	try {
 		const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
-		if (payload.u !== teacherUsername()) return false;
-		if (!Number.isFinite(payload.t)) return false;
-		if (Date.now() - payload.t > SESSION_MAX_AGE * 1000) return false;
-		return true;
+		if (typeof payload.i !== 'string') return null;
+		if (!Number.isFinite(payload.t)) return null;
+		if (Date.now() - payload.t > SESSION_MAX_AGE * 1000) return null;
+		return payload;
 	} catch {
-		return false;
+		return null;
 	}
 }
 
 /**
+ * Verify credentials against the Argon2 hash stored in the database.
  * @param {string} username
  * @param {string} password
  */
-export function verifyTeacherLogin(username, password) {
-	const userOk = safeEqual(String(username).trim().toLowerCase(), teacherUsername().toLowerCase());
-	const passOk = safeEqual(password, teacherPassword());
-	return userOk && passOk;
+export async function verifyAccountCredentials(username, password) {
+	const account = await findAccountByUsername(username);
+	if (!account || !account.active) return null;
+
+	const valid = await verifyPassword(account.passwordHash, String(password ?? ''));
+	if (!valid) return null;
+
+	return account;
 }
 
-/** @param {string} pin */
-export function verifyExitPin(pin) {
-	return safeEqual(pin, exitPin());
+/**
+ * Verify the signed cookie and re-check the account on every request so that
+ * disabling or deleting an account takes effect immediately.
+ * @param {import('@sveltejs/kit').Cookies} cookies
+ */
+export async function resolveSession(cookies) {
+	const payload = verifyToken(cookies.get(COOKIE_NAME));
+	if (!payload) return null;
+
+	const account = await findAccountById(payload.i);
+	if (!account || !account.active) return null;
+
+	return {
+		id: account.id,
+		username: account.username,
+		role: account.role
+	};
 }
 
-/** @param {import('@sveltejs/kit').Cookies} cookies */
-export function isTeacher(cookies) {
-	return verifyToken(cookies.get(COOKIE_NAME));
-}
-
-/** @param {import('@sveltejs/kit').Cookies} cookies */
-export function setTeacherCookie(cookies) {
-	cookies.set(COOKIE_NAME, createToken(teacherUsername()), {
+/**
+ * @param {import('@sveltejs/kit').Cookies} cookies
+ * @param {{ id:string, username:string, role:string }} account
+ */
+export function setSessionCookie(cookies, account) {
+	cookies.set(COOKIE_NAME, createToken(account), {
 		path: '/',
 		httpOnly: true,
 		sameSite: 'lax',
@@ -98,6 +111,11 @@ export function setTeacherCookie(cookies) {
 }
 
 /** @param {import('@sveltejs/kit').Cookies} cookies */
-export function clearTeacherCookie(cookies) {
+export function clearSessionCookie(cookies) {
 	cookies.delete(COOKIE_NAME, { path: '/' });
+}
+
+/** @param {string} pin */
+export function verifyExitPin(pin) {
+	return safeEqual(pin, exitPin());
 }

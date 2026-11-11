@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { setTeacherCookie, verifyTeacherLogin } from '#lib/server/auth.js';
+import { setSessionCookie, verifyAccountCredentials } from '#lib/server/auth.js';
 
 /** @type {import('./$types').RequestHandler} */
 export async function POST({ request, cookies }) {
@@ -14,10 +14,14 @@ export async function POST({ request, cookies }) {
 	const username = String(body.username ?? '');
 	const password = String(body.password ?? '');
 
-	if (!verifyTeacherLogin(username, password)) {
+	const account = await verifyAccountCredentials(username, password);
+	if (!account) {
 		return json({ message: 'Username atau Password Guru Salah!' }, { status: 401 });
 	}
 
-	setTeacherCookie(cookies);
-	return json({ ok: true });
+	setSessionCookie(cookies, account);
+	return json({
+		ok: true,
+		user: { id: account.id, username: account.username, role: account.role }
+	});
 }

@@ -2,12 +2,12 @@ import { json } from '@sveltejs/kit';
 import { deleteExam } from '#lib/server/store.js';
 
 /** @type {import('./$types').RequestHandler} */
-export function DELETE({ params, locals }) {
+export async function DELETE({ params, locals }) {
 	if (!locals.teacher) {
 		return json({ message: 'Akses guru diperlukan.' }, { status: 401 });
 	}
 
-	const removed = deleteExam(params.id);
+	const removed = await deleteExam(params.id);
 	if (!removed) {
 		return json({ message: 'Jadwal ujian tidak ditemukan.' }, { status: 404 });
 	}

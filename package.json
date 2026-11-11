@@ -3,6 +3,9 @@
 	"version": "0.0.1",
 	"private": true,
 	"type": "module",
+	"engines": {
+		"node": ">=22"
+	},
 	"imports": {
 		"#lib": "./src/lib/index.js",
 		"#lib/*": "./src/lib/*"
@@ -14,7 +17,8 @@
 		"prepare": "svelte-kit sync || echo ''",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./jsconfig.json",
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./jsconfig.json --watch",
-		"start": "node --env-file-if-exists=.env build"
+		"start": "node --env-file-if-exists=.env build",
+		"db:emulator": "npm_config_engine_strict=false npx firebase-tools emulators:start --only firestore --project demo-examshield --config firebase.json"
 	},
 	"devDependencies": {
 		"@sveltejs/adapter-node": "^6.0.2",
@@ -26,5 +30,9 @@
 		"tailwindcss": "^4.3.5",
 		"typescript": "^6.0.3",
 		"vite": "^8.3.0"
+	},
+	"dependencies": {
+		"argon2": "^0.45.2",
+		"firebase-admin": "^14.5.0"
 	}
 }

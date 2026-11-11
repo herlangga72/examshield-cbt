@@ -19,6 +19,8 @@
 	let exams = $state(data.exams);
 	// svelte-ignore state_referenced_locally
 	let isTeacher = $state(data.isTeacher);
+	// svelte-ignore state_referenced_locally
+	let currentUser = $state(data.user);
 
 	let student = $state({ name: '', nisn: '' });
 	/** @type {'login' | 'select' | 'exam'} */
@@ -375,11 +377,12 @@
 
 	/** @param {{ username: string, password: string }} credentials */
 	async function handleTeacherLogin(credentials) {
-		await api('/api/login', {
+		const payload = await api('/api/login', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify(credentials)
 		});
+		currentUser = payload.user;
 		isTeacher = true;
 		showTeacherAuth = false;
 		await openTeacherPanel();
@@ -401,6 +404,7 @@
 			// @ts-ignore custom status
 			if (error.status === 401) {
 				isTeacher = false;
+				currentUser = null;
 				showTeacherPanel = false;
 				showTeacherAuth = true;
 			} else {
@@ -477,6 +481,7 @@
 			body: '{}'
 		});
 		isTeacher = false;
+		currentUser = null;
 		showTeacherPanel = false;
 		teacherExams = [];
 		teacherLogs = [];
@@ -535,6 +540,7 @@
 	exams={teacherExams}
 	logs={teacherLogs}
 	{webhookUrl}
+	role={currentUser?.role ?? null}
 	loading={panelLoading}
 	onClose={() => (showTeacherPanel = false)}
 	onSaveExam={handleSaveExam}

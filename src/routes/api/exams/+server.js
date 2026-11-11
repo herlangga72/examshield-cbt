@@ -2,13 +2,16 @@ import { randomUUID } from 'node:crypto';
 import { json } from '@sveltejs/kit';
 import {
 	addExam,
+	getSettings,
 	listPublicExams,
 	listTeacherExams,
 	toTeacherExam
 } from '#lib/server/store.js';
 
-export function GET({ locals }) {
-	return json({ exams: locals.teacher ? listTeacherExams() : listPublicExams() });
+/** @type {import('./$types').RequestHandler} */
+export async function GET({ locals }) {
+	const exams = locals.teacher ? await listTeacherExams() : await listPublicExams();
+	return json({ exams });
 }
 
 /**
@@ -71,10 +74,11 @@ export async function POST({ request, locals }) {
 		duration,
 		pin,
 		url,
-		// When no URL is supplied, the exam falls back to GOOGLE_FORM_URL from .env.
-		usesEnvUrl: !url
+		// When no URL is supplied, the exam uses the global URL from settings / .env.
+		usesGlobalUrl: !url
 	};
 
-	addExam(exam);
-	return json(toTeacherExam(exam), { status: 201 });
+	await addExam(exam);
+	const settings = await getSettings();
+	return json(toTeacherExam(exam, settings), { status: 201 });
 }

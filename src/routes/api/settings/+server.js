@@ -2,11 +2,11 @@ import { json } from '@sveltejs/kit';
 import { getSettings, saveSettings } from '#lib/server/store.js';
 
 /** @type {import('./$types').RequestHandler} */
-export function GET({ locals }) {
+export async function GET({ locals }) {
 	if (!locals.teacher) {
 		return json({ message: 'Akses guru diperlukan.' }, { status: 401 });
 	}
-	return json({ settings: getSettings() });
+	return json({ settings: await getSettings() });
 }
 
 /** @type {import('./$types').RequestHandler} */
@@ -33,6 +33,6 @@ export async function POST({ request, locals }) {
 		}
 	}
 
-	const settings = saveSettings({ webhookUrl });
+	const settings = await saveSettings({ webhookUrl });
 	return json({ settings });
 }

@@ -11,11 +11,11 @@ function clip(value, max) {
 }
 
 /** @type {import('./$types').RequestHandler} */
-export function GET({ locals }) {
+export async function GET({ locals }) {
 	if (!locals.teacher) {
 		return json({ message: 'Akses guru diperlukan.' }, { status: 401 });
 	}
-	return json({ logs: listLogs() });
+	return json({ logs: await listLogs() });
 }
 
 /** @type {import('./$types').RequestHandler} */
@@ -47,9 +47,10 @@ export async function POST({ request }) {
 		totalViolations
 	};
 
-	addLog(log);
+	await addLog(log);
 
-	const webhookUrl = getSettings().webhookUrl || GOOGLE_SHEETS_WEBHOOK_URL;
+	const settings = await getSettings();
+	const webhookUrl = settings.webhookUrl || GOOGLE_SHEETS_WEBHOOK_URL;
 	if (webhookUrl) {
 		try {
 			await fetch(webhookUrl, {

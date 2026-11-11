@@ -1,0 +1,209 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { buildSeedAccounts, defaultExam, defaultSettings } from './seed.js';
+
+/**
+ * @param {string} dataDir
+ */
+export function createFileDatabase(dataDir) {
+	const storeFile = path.join(dataDir, 'store.json');
+
+	/** @type {{ accounts:any[], exams:any[], logs:any[], settings:any } | null} */
+	let state = null;
+
+	/** @param {any} raw */
+	function normalise(raw) {
+		const base = {
+			accounts: [],
+			exams: [],
+			logs: [],
+			settings: defaultSettings()
+		};
+
+		if (!raw || typeof raw !== 'object') return base;
+
+		const exams = Array.isArray(raw.exams)
+			? raw.exams.map((/** @type {any} */ exam) => ({
+					...exam,
+					usesGlobalUrl: exam.usesGlobalUrl ?? exam.usesEnvUrl ?? !exam.url
+				}))
+			: [];
+
+		return {
+			accounts: Array.isArray(raw.accounts) ? raw.accounts : base.accounts,
+			exams,
+			logs: Array.isArray(raw.logs) ? raw.logs : base.logs,
+			settings: {
+				...base.settings,
+				...(raw.settings || {}),
+				googleFormUrl: raw.settings?.googleFormUrl ?? base.settings.googleFormUrl,
+				webhookUrl: raw.settings?.webhookUrl ?? base.settings.webhookUrl
+			}
+		};
+	}
+
+	function persist() {
+		if (!state) return;
+		fs.mkdirSync(dataDir, { recursive: true });
+		const temp = `${storeFile}.tmp`;
+		fs.writeFileSync(temp, JSON.stringify(state, null, 2), 'utf8');
+		fs.renameSync(temp, storeFile);
+	}
+
+	async function init() {
+		if (state) return;
+
+		try {
+			if (fs.existsSync(storeFile)) {
+				state = normalise(JSON.parse(fs.readFileSync(storeFile, 'utf8')));
+			}
+		} catch (error) {
+			console.error('[examshield] Gagal membaca data store lokal:', error);
+		}
+
+		if (!state) {
+			const [accounts] = await Promise.all([buildSeedAccounts()]);
+			state = {
+				accounts,
+				exams: [defaultExam()],
+				logs: [],
+				settings: defaultSettings()
+			};
+			persist();
+			return;
+		}
+
+		let changed = false;
+		if (state.accounts.length === 0) {
+			state.accounts = await buildSeedAccounts();
+			changed = true;
+		}
+		if (state.exams.length === 0 && !state.settings.initialized) {
+			state.exams = [defaultExam()];
+			changed = true;
+		}
+		if (!state.settings.initialized) {
+			state.settings.initialized = true;
+			state.settings.updatedAt = new Date().toISOString();
+			changed = true;
+		}
+		if (changed) persist();
+	}
+
+	return {
+		init,
+
+		async listAccounts() {
+			return state?.accounts.map((account) => ({ ...account })) ?? [];
+		},
+
+		/** @param {string} id */
+		async findAccountById(id) {
+			const account = state?.accounts.find((item) => item.id === id);
+			return account ? { ...account } : null;
+		},
+
+		/** @param {string} username */
+		async findAccountByUsername(username) {
+			const clean = String(username).trim().toLowerCase();
+			const account = state?.accounts.find((item) => item.username === clean);
+			return account ? { ...account } : null;
+		},
+
+		/** @param {any} account */
+		async createAccount(account) {
+			if (!state) throw new Error('Database belum siap.');
+			state.accounts.push({ ...account });
+			persist();
+			return { ...account };
+		},
+
+		/** @param {string} id @param {any} patch */
+		async updateAccount(id, patch) {
+			if (!state) throw new Error('Database belum siap.');
+			const account = state.accounts.find((item) => item.id === id);
+			if (!account) return null;
+			Object.assign(account, patch, { updatedAt: new Date().toISOString() });
+			persist();
+			return { ...account };
+		},
+
+		/** @param {string} id */
+		async deleteAccount(id) {
+			if (!state) throw new Error('Database belum siap.');
+			const index = state.accounts.findIndex((item) => item.id === id);
+			if (index === -1) return false;
+			state.accounts.splice(index, 1);
+			persist();
+			return true;
+		},
+
+		async countActiveSuperadmins() {
+			return (state?.accounts ?? []).filter(
+				(account) => account.role === 'superadmin' && account.active
+			).length;
+		},
+
+		async listExams() {
+			return state?.exams.map((exam) => ({ ...exam })) ?? [];
+		},
+
+		/** @param {string} id */
+		async findExam(id) {
+			const exam = state?.exams.find((item) => item.id === id);
+			return exam ? { ...exam } : null;
+		},
+
+		/** @param {any} exam */
+		async createExam(exam) {
+			if (!state) throw new Error('Database belum siap.');
+			state.exams.push({ ...exam });
+			persist();
+			return { ...exam };
+		},
+
+		/** @param {string} id */
+		async deleteExam(id) {
+			if (!state) throw new Error('Database belum siap.');
+			const index = state.exams.findIndex((item) => item.id === id);
+			if (index === -1) return false;
+			state.exams.splice(index, 1);
+			persist();
+			return true;
+		},
+
+		async listLogs() {
+			return state?.logs.map((log) => ({ ...log })) ?? [];
+		},
+
+		/** @param {any} log */
+		async createLog(log) {
+			if (!state) throw new Error('Database belum siap.');
+			const entry = { ...log, id: randomUUID(), createdAt: new Date().toISOString() };
+			state.logs.push(entry);
+			persist();
+			return entry;
+		},
+
+		async getSettings() {
+			return { ...(state?.settings ?? defaultSettings()) };
+		},
+
+		/** @param {any} patch */
+		async updateSettings(patch) {
+			if (!state) throw new Error('Database belum siap.');
+			state.settings = {
+				...state.settings,
+				...patch,
+				updatedAt: new Date().toISOString()
+			};
+			persist();
+			return { ...state.settings };
+		},
+
+		info() {
+			return { driver: 'file', dataDir };
+		}
+	};
+}

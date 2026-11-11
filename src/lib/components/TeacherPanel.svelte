@@ -7,6 +7,7 @@
 	 *   exams: any[],
 	 *   logs: any[],
 	 *   webhookUrl: string,
+	 *   role: string | null,
 	 *   loading: boolean,
 	 *   onClose: () => void,
 	 *   onSaveExam: (exam: any) => Promise<void>,
@@ -21,6 +22,7 @@
 		exams = [],
 		logs = [],
 		webhookUrl = '',
+		role = null,
 		loading = false,
 		onClose,
 		onSaveExam,
@@ -41,7 +43,7 @@
 	let url = $state('');
 	let saving = $state(false);
 	let saveError = $state('');
-let saveNotice = $state('');
+	let saveNotice = $state('');
 
 	let webhook = $state('');
 	let webhookSaving = $state(false);
@@ -273,7 +275,7 @@ let saveNotice = $state('');
 						<label for="formUrl" class="block text-xs font-semibold text-slate-600 mb-1">
 							Link Google Form Soal
 							<span class="font-normal text-slate-400"
-								>(kosongkan untuk memakai GOOGLE_FORM_URL dari .env)</span
+								>(kosongkan untuk memakai URL Google Form global)</span
 							>
 						</label>
 						<input
@@ -336,7 +338,7 @@ let saveNotice = $state('');
 											<td class="p-2.5">{exam.duration} mnt</td>
 											<td class="p-2.5 font-mono font-bold text-indigo-600">{exam.pin}</td>
 											<td class="p-2.5 text-slate-500">
-												{exam.usesEnvUrl ? '.env' : hostOf(exam.url)}
+												{exam.usesGlobalUrl ? 'global' : hostOf(exam.url)}
 											</td>
 											<td class="p-2.5 text-center">
 												<button
@@ -448,14 +450,28 @@ let saveNotice = $state('');
 	</div>
 
 	<div class="border-t border-slate-200 px-6 py-3 flex justify-between items-center">
-		<span class="text-xs text-slate-400">Server-side data &middot; SSR enabled</span>
-		<button
-			onclick={logout}
-			disabled={logoutLoading}
-			class="text-xs text-slate-500 hover:text-red-600 font-semibold disabled:opacity-60"
-		>
-			<i class="fas fa-right-from-bracket me-1"></i>
-			{logoutLoading ? 'Keluar...' : 'Keluar Mode Guru'}
-		</button>
+		<div class="flex items-center gap-4">
+			<span class="text-xs text-slate-400">Server-side data &middot; SSR enabled</span>
+			{#if role === 'superadmin'}
+				<a href="/admin" class="text-xs text-indigo-600 hover:text-indigo-800 font-semibold">
+					<i class="fas fa-user-shield me-1"></i> Superadmin Dashboard
+				</a>
+			{/if}
+		</div>
+		<div class="flex items-center gap-4">
+			{#if role}
+				<span class="text-xs text-slate-400">
+					<i class="fas fa-user me-1"></i>{role}
+				</span>
+			{/if}
+			<button
+				onclick={logout}
+				disabled={logoutLoading}
+				class="text-xs text-slate-500 hover:text-red-600 font-semibold disabled:opacity-60"
+			>
+				<i class="fas fa-right-from-bracket me-1"></i>
+				{logoutLoading ? 'Keluar...' : 'Keluar Mode Guru'}
+			</button>
+		</div>
 	</div>
 </Modal>

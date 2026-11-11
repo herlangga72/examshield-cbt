@@ -12,6 +12,15 @@ node_modules
 /data
 !data/.gitkeep
 
+# Firebase
+/.firebase
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+*serviceAccount*.json
+*firebase-adminsdk*.json
+service-account*.json
+
 # OS
 .DS_Store
 Thumbs.db

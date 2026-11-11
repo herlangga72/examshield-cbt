@@ -1,117 +1,29 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import {
-	DATA_DIR,
-	DEFAULT_EXAM_PIN,
-	GOOGLE_FORM_URL,
-	GOOGLE_SHEETS_WEBHOOK_URL
-} from '$app/env/private';
+import { GOOGLE_FORM_URL } from '$app/env/private';
+import * as db from './db/index.js';
 
-const dataDirectory = DATA_DIR
-	? path.resolve(DATA_DIR)
-	: path.resolve(process.cwd(), 'data');
-const STORE_FILE = path.join(dataDirectory, 'store.json');
-
-/** @typedef {{ id:string, subject:string, date:string, startTime:string, endTime:string, duration:number, pin:string, url:string, usesEnvUrl:boolean }} Exam */
-/** @typedef {{ timestamp:string, studentName:string, nisn:string, subject:string, violationType:string, totalViolations:number }} ViolationLog */
-/** @typedef {{ exams:Exam[], logs:ViolationLog[], settings:{ webhookUrl:string } }} Store */
-
-/** @type {Store | null} */
-let cache = null;
-
-function todayISO() {
-	return new Date().toISOString().slice(0, 10);
-}
-
-/** @returns {Store} */
-function defaultState() {
-	return {
-		exams: [
-			{
-				id: 'exam_default',
-				subject: 'Informatika & Komputer',
-				date: todayISO(),
-				startTime: '07:00',
-				endTime: '16:00',
-				duration: 60,
-				pin: DEFAULT_EXAM_PIN || '1234',
-				// The Google Form URL is intentionally NOT stored here. It lives only
-				// in .env (server-only) and is resolved when a student unlocks the exam.
-				url: '',
-				usesEnvUrl: true
-			}
-		],
-		logs: [],
-		settings: { webhookUrl: GOOGLE_SHEETS_WEBHOOK_URL || '' }
-	};
-}
+/** @typedef {{ id:string, subject:string, date:string, startTime:string, endTime:string, duration:number, pin:string, url:string, usesGlobalUrl:boolean }} Exam */
+/** @typedef {{ timestamp:string, studentName:string, nisn:string, subject:string, violationType:string, totalViolations:number, createdAt?:string, id?:string }} ViolationLog */
+/** @typedef {{ googleFormUrl:string, webhookUrl:string, initialized?:boolean, updatedAt?:string }} Settings */
 
 /**
- * @param {Partial<Store>} raw
- * @returns {Store}
+ * Resolve the form URL for an exam. A per-exam URL wins; otherwise the global
+ * URL from the superadmin dashboard / .env is used.
+ * @param {Exam} exam
+ * @param {Settings} settings
  */
-function normalise(raw) {
-	const base = defaultState();
-	return {
-		exams: Array.isArray(raw.exams) ? raw.exams : base.exams,
-		logs: Array.isArray(raw.logs) ? raw.logs : base.logs,
-		settings: { ...base.settings, ...(raw.settings || {}) }
-	};
-}
-
-/** @returns {Store} */
-export function readStore() {
-	if (cache) return cache;
-
-	try {
-		if (fs.existsSync(STORE_FILE)) {
-			const parsed = JSON.parse(fs.readFileSync(STORE_FILE, 'utf8'));
-			cache = normalise(parsed);
-			return cache;
-		}
-	} catch (error) {
-		console.error('[examshield] Failed to read data store, starting fresh:', error);
-	}
-
-	cache = defaultState();
-	persist(cache);
-	return cache;
-}
-
-/** @param {Store} state */
-function persist(state) {
-	try {
-		fs.mkdirSync(dataDirectory, { recursive: true });
-		const tempFile = `${STORE_FILE}.tmp`;
-		fs.writeFileSync(tempFile, JSON.stringify(state, null, 2), 'utf8');
-		fs.renameSync(tempFile, STORE_FILE);
-	} catch (error) {
-		console.error('[examshield] Failed to write data store:', error);
-	}
-}
-
-/** @param {Store} state */
-export function writeStore(state) {
-	cache = normalise(state);
-	persist(cache);
-	return cache;
-}
-
-/** @param {Store} state */
-export function commit(state) {
-	cache = state;
-	persist(cache);
-}
-
-/** @param {Exam} exam */
-export function examUrl(exam) {
+export function resolveExamUrl(exam, settings) {
 	if (exam.url) return exam.url;
-	if (exam.usesEnvUrl) return GOOGLE_FORM_URL || '';
+	if (exam.usesGlobalUrl !== false) {
+		return settings.googleFormUrl || GOOGLE_FORM_URL || '';
+	}
 	return '';
 }
 
-/** @param {Exam} exam */
-export function toPublicExam(exam) {
+/**
+ * @param {Exam} exam
+ * @param {Settings} settings
+ */
+export function toPublicExam(exam, settings) {
 	return {
 		id: exam.id,
 		subject: exam.subject,
@@ -119,67 +31,72 @@ export function toPublicExam(exam) {
 		startTime: exam.startTime,
 		endTime: exam.endTime,
 		duration: exam.duration,
-		hasForm: Boolean(examUrl(exam))
+		hasForm: Boolean(resolveExamUrl(exam, settings))
 	};
 }
 
-/** @param {Exam} exam */
-export function toTeacherExam(exam) {
-	return { ...toPublicExam(exam), pin: exam.pin, url: exam.url, usesEnvUrl: exam.usesEnvUrl };
+/**
+ * @param {Exam} exam
+ * @param {Settings} settings
+ */
+export function toTeacherExam(exam, settings) {
+	return {
+		...toPublicExam(exam, settings),
+		pin: exam.pin,
+		url: exam.url,
+		usesGlobalUrl: exam.usesGlobalUrl !== false
+	};
 }
 
-export function listPublicExams() {
-	return readStore().exams.map(toPublicExam);
+export async function listPublicExams() {
+	const [exams, settings] = await Promise.all([db.listExams(), db.getSettings()]);
+	return exams.map((/** @type {Exam} */ exam) => toPublicExam(exam, settings));
 }
 
-export function listTeacherExams() {
-	return readStore().exams.map(toTeacherExam);
-}
-
-/** @param {string} id */
-export function findExam(id) {
-	return readStore().exams.find((exam) => exam.id === id) || null;
-}
-
-/** @returns {ViolationLog[]} */
-export function listLogs() {
-	return readStore().logs;
-}
-
-export function getSettings() {
-	return readStore().settings;
-}
-
-/** @param {{ webhookUrl?: string }} settings */
-export function saveSettings(settings) {
-	const store = readStore();
-	store.settings = { ...store.settings, ...settings };
-	commit(store);
-	return store.settings;
-}
-
-/** @param {Exam} exam */
-export function addExam(exam) {
-	const store = readStore();
-	store.exams.push(exam);
-	commit(store);
-	return exam;
+export async function listTeacherExams() {
+	const [exams, settings] = await Promise.all([db.listExams(), db.getSettings()]);
+	return exams.map((/** @type {Exam} */ exam) => toTeacherExam(exam, settings));
 }
 
 /** @param {string} id */
-export function deleteExam(id) {
-	const store = readStore();
-	const index = store.exams.findIndex((exam) => exam.id === id);
-	if (index === -1) return false;
-	store.exams.splice(index, 1);
-	commit(store);
-	return true;
+export async function findExam(id) {
+	return db.findExam(id);
+}
+
+/** @param {Exam} exam */
+export async function examUrl(exam) {
+	const settings = await db.getSettings();
+	return resolveExamUrl(exam, settings);
+}
+
+export async function listLogs() {
+	return db.listLogs();
+}
+
+export async function getSettings() {
+	return db.getSettings();
+}
+
+/** @param {Partial<Settings>} patch */
+export async function saveSettings(patch) {
+	return db.updateSettings(patch);
+}
+
+/** @param {Exam} exam */
+export async function addExam(exam) {
+	return db.createExam(exam);
+}
+
+/** @param {string} id */
+export async function deleteExam(id) {
+	return db.deleteExam(id);
 }
 
 /** @param {ViolationLog} log */
-export function addLog(log) {
-	const store = readStore();
-	store.logs.push(log);
-	commit(store);
-	return log;
+export async function addLog(log) {
+	return db.createLog(log);
+}
+
+export async function databaseInfo() {
+	return db.databaseInfo();
 }
