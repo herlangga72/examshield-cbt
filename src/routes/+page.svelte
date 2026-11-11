@@ -304,6 +304,7 @@
 		});
 		lockdown = false;
 		lockdownReason = '';
+		proctor?.resume();
 		proctor?.resetStrikes();
 		requestFullScreen();
 		lockKeyboard();
@@ -345,6 +346,9 @@
 	function onLockdown(reason) {
 		lockdownReason = reason;
 		lockdown = true;
+		// While the overlay is up, a student tapping Back or switching apps must
+		// not keep incrementing strikes or spamming the log.
+		proctor?.suspend();
 	}
 
 	function onResume() {

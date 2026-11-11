@@ -79,6 +79,7 @@ export function createProctor(options) {
 
 	let running = false;
 	let armed = false;
+	let suspended = false;
 	let mobile = false;
 	let hiddenAt = 0;
 	let strikes = 0;
@@ -89,7 +90,7 @@ export function createProctor(options) {
 	 * @param {{ instant?: boolean }} [flags]
 	 */
 	function raise(reason, flags = {}) {
-		if (!armed) return;
+		if (!armed || suspended) return;
 
 		strikes += 1;
 		options.onViolation(reason, strikes);
@@ -226,6 +227,7 @@ export function createProctor(options) {
 		/** Begin protecting an active exam session. */
 		arm() {
 			armed = true;
+			suspended = false;
 			strikes = 0;
 			hiddenAt = 0;
 			pushHistoryGuard();
@@ -234,9 +236,22 @@ export function createProctor(options) {
 		/** Stop protecting (exam finished/unmounted). */
 		disarm() {
 			armed = false;
+			suspended = false;
 			strikes = 0;
 			hiddenAt = 0;
 			guardArmed = false;
+		},
+
+		/** Ignore further signals while the lockdown overlay is already shown. */
+		suspend() {
+			suspended = true;
+			hiddenAt = 0;
+		},
+
+		/** Resume detection after a teacher unlock. */
+		resume() {
+			suspended = false;
+			hiddenAt = 0;
 		},
 
 		/** Called after a teacher unlock so the student is not re-locked instantly. */
