@@ -46,18 +46,21 @@
 				<strong class="block text-white mb-1">{reason}</strong>
 			{/if}
 			Sistem mendeteksi bahwa Anda berpindah aplikasi, menekan tombol kembali, atau keluar dari
-			halaman ujian. Kembali ke ujian dan minta guru membuka kunci.
+			halaman ujian. Minta <strong class="text-white">kode kunci terbaru</strong> kepada guru, atau
+			tunggu guru membuka kunci dari panel pengawasan.
 		</p>
 
 		<form
 			onsubmit={submit}
 			class="bg-red-900/60 border border-red-700 p-4 rounded-xl max-w-xs w-full space-y-3"
 		>
-			<p class="text-xs font-semibold text-red-300 uppercase">Minta Guru Membuka Kunci</p>
+			<p class="text-xs font-semibold text-red-300 uppercase">Kode Kunci dari Guru</p>
 			<input
 				type="password"
 				bind:value={pin}
-				placeholder="PIN Kunci Guru"
+				placeholder="6 Digit Kode Kunci"
+				maxlength="6"
+				inputmode="numeric"
 				autocomplete="off"
 				class="w-full px-3 py-2.5 bg-slate-900 border border-red-600 rounded text-center text-base sm:text-sm font-mono text-white outline-none"
 			/>
@@ -71,6 +74,9 @@
 			>
 				{loading ? 'Memeriksa...' : 'Buka Kunci Layar'}
 			</button>
+			<p class="text-[10px] text-red-300 leading-snug">
+				Kode berubah setiap kali kunci dibuka atau diperbarui guru.
+			</p>
 		</form>
 	</div>
 {/if}

@@ -10,6 +10,7 @@ import {
 } from './store.js';
 import { recordAttemptLog } from './violations.js';
 import { AttemptError } from './errors.js';
+import { rotateUnlockCode, verifyUnlockCode } from './lock-code.js';
 
 export { AttemptError };
 
@@ -99,6 +100,8 @@ export function toTeacherAttempt(attempt, now = Date.now()) {
 		extendedMs: Number(attempt.extendedMs) || 0,
 		lastExtendedAt: attempt.lastExtendedAt ?? null,
 		lastExtensionReason: attempt.lastExtensionReason ?? null,
+		locked: (Number(attempt.strikes) || 0) >= EXAM_POLICY.strikesBeforeLockdown,
+		unlockCode: attempt.unlockCode ?? null,
 		lastViolationAt: attempt.lastViolationAt ?? null,
 		lastViolationReason: attempt.lastViolationReason ?? null
 	};
@@ -210,6 +213,7 @@ export async function startAttempt({ exam, studentName, nisn, clientId, now = Da
 		violations: 0,
 		strikes: 0,
 		unlockCount: 0,
+		unlockCode: rotateUnlockCode(''),
 		resumeCount: 0,
 		extensionCount: 0,
 		extendedMs: 0,
@@ -493,14 +497,16 @@ export async function recordViolation(id, clientId, reason, now = Date.now()) {
 }
 
 /**
- * Reset strikes after a supervisor unlocks the screen, keeping the total
- * violation count for the audit trail.
+ * Reset strikes after a supervisor unlocks the screen, keep the total
+ * violation count for the audit trail, and rotate the unlock code so the old
+ * code cannot be reused.
  *
  * @param {string} id
  * @param {string} clientId
+ * @param {string} code
  * @param {number} [now]
  */
-export async function unlockAttempt(id, clientId, now = Date.now()) {
+export async function unlockAttempt(id, clientId, code, now = Date.now()) {
 	const existing = await findAttempt(id);
 	if (!existing) throw new AttemptError('Sesi ujian tidak ditemukan.', 404, 'not-found');
 	if (existing.clientId !== clientId) {
@@ -509,10 +515,63 @@ export async function unlockAttempt(id, clientId, now = Date.now()) {
 	if (effectiveStatus(existing, now) !== 'active') {
 		throw new AttemptError('Sesi ujian sudah berakhir.', 409, 'expired');
 	}
+	if (!existing.unlockCode) {
+		throw new AttemptError(
+			'Kode kunci belum dibuat. Minta guru membuka kunci dari panel pengawasan.',
+			409,
+			'code-missing'
+		);
+	}
+	if (!verifyUnlockCode(code, existing.unlockCode)) {
+		throw new AttemptError('Kode kunci salah. Minta kode terbaru kepada guru.', 401, 'wrong-code');
+	}
+
+	const updated = await mutateAttempt(id, (current) => {
+		// Re-check inside the transaction so two concurrent requests cannot
+		// both spend the same code.
+		if (!verifyUnlockCode(code, current.unlockCode)) {
+			throw new AttemptError('Kode kunci salah. Minta kode terbaru kepada guru.', 401, 'wrong-code');
+		}
+		return {
+			strikes: 0,
+			unlockCount: (Number(current.unlockCount) || 0) + 1,
+			unlockCode: rotateUnlockCode(current.unlockCode),
+			lastUnlockAt: iso(now),
+			updatedAt: iso(now)
+		};
+	});
+
+	if (!updated) throw new AttemptError('Sesi ujian tidak ditemukan.', 404, 'not-found');
+
+	await recordAttemptLog({
+		attempt: updated,
+		kind: 'unlock',
+		reason: 'Layar ujian dibuka dengan kode kunci guru',
+		totalViolations: updated.violations
+	});
+
+	return updated;
+}
+
+/**
+ * Teacher-side release. The teacher is already authenticated by the route, so
+ * no student device id or unlock code is required. The code is rotated anyway
+ * so the code shown on the student overlay becomes useless immediately.
+ *
+ * @param {string} id
+ * @param {number} [now]
+ */
+export async function teacherUnlockAttempt(id, now = Date.now()) {
+	const existing = await findAttempt(id);
+	if (!existing) throw new AttemptError('Sesi ujian tidak ditemukan.', 404, 'not-found');
+	if (effectiveStatus(existing, now) !== 'active') {
+		throw new AttemptError('Sesi ujian sudah berakhir.', 409, 'expired');
+	}
 
 	const updated = await mutateAttempt(id, (current) => ({
 		strikes: 0,
 		unlockCount: (Number(current.unlockCount) || 0) + 1,
+		unlockCode: rotateUnlockCode(current.unlockCode),
 		lastUnlockAt: iso(now),
 		updatedAt: iso(now)
 	}));
@@ -522,7 +581,38 @@ export async function unlockAttempt(id, clientId, now = Date.now()) {
 	await recordAttemptLog({
 		attempt: updated,
 		kind: 'unlock',
-		reason: 'Layar ujian dibuka dengan PIN guru',
+		reason: 'Kunci layar dibuka oleh guru',
+		totalViolations: updated.violations
+	});
+
+	return updated;
+}
+
+/**
+ * Teacher-side code refresh without opening the lock.
+ *
+ * @param {string} id
+ * @param {number} [now]
+ */
+export async function refreshUnlockCode(id, now = Date.now()) {
+	const existing = await findAttempt(id);
+	if (!existing) throw new AttemptError('Sesi ujian tidak ditemukan.', 404, 'not-found');
+	if (effectiveStatus(existing, now) !== 'active') {
+		throw new AttemptError('Sesi ujian sudah berakhir.', 409, 'expired');
+	}
+
+	const updated = await mutateAttempt(id, (current) => ({
+		unlockCode: rotateUnlockCode(current.unlockCode),
+		unlockCodeUpdatedAt: iso(now),
+		updatedAt: iso(now)
+	}));
+
+	if (!updated) throw new AttemptError('Sesi ujian tidak ditemukan.', 404, 'not-found');
+
+	await recordAttemptLog({
+		attempt: updated,
+		kind: 'unlock-code',
+		reason: 'Kode kunci layar diperbarui oleh guru',
 		totalViolations: updated.violations
 	});
 
@@ -562,10 +652,35 @@ export async function endAttempt(id, { clientId, reason, now = Date.now() }) {
 }
 
 /**
+ * Attempts created before per-attempt codes existed get one on their first
+ * teacher read. Only active attempts need a code, so finished rows are skipped.
+ *
+ * @param {any} attempt
+ * @param {number} now
+ */
+async function ensureUnlockCode(attempt, now) {
+	if (attempt.unlockCode || effectiveStatus(attempt, now) !== 'active') return attempt;
+
+	const updated = await mutateAttempt(attempt.id, (current) => {
+		if (current.unlockCode) return null;
+		return {
+			unlockCode: rotateUnlockCode(''),
+			unlockCodeUpdatedAt: iso(now),
+			updatedAt: iso(now)
+		};
+	});
+
+	return updated ?? attempt;
+}
+
+/**
  * @param {number} [now]
  */
 export async function listTeacherAttempts(now = Date.now()) {
-	return (await listAttempts()).map((attempt) => toTeacherAttempt(attempt, now));
+	const attempts = await Promise.all(
+		(await listAttempts()).map((attempt) => ensureUnlockCode(attempt, now))
+	);
+	return attempts.map((attempt) => toTeacherAttempt(attempt, now));
 }
 
 /**
@@ -576,9 +691,10 @@ export async function listTeacherAttempts(now = Date.now()) {
  * @param {number} [now]
  */
 export async function listTeacherAttemptsSince(since, now = Date.now()) {
-	return (await listAttemptsUpdatedSince(since)).map((attempt) =>
-		toTeacherAttempt(attempt, now)
+	const attempts = await Promise.all(
+		(await listAttemptsUpdatedSince(since)).map((attempt) => ensureUnlockCode(attempt, now))
 	);
+	return attempts.map((attempt) => toTeacherAttempt(attempt, now));
 }
 
 /**

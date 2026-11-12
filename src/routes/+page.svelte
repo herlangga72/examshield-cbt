@@ -26,7 +26,7 @@
 	let { data } = $props();
 
 	/** @typedef {{ id:string, subject:string, date:string, startTime:string, endTime:string, duration:number, hasForm?:boolean }} PublicExam */
-	/** @typedef {{ id:string, examId:string, studentName:string, nisn:string, remainingSeconds:number, violations:number, strikes:number }} ClientAttempt */
+	/** @typedef {{ id:string, examId:string, studentName:string, nisn:string, remainingSeconds:number, violations:number, strikes:number, unlockCount?:number }} ClientAttempt */
 
 	const CLIENT_KEY = 'examshield:clientId';
 	const ATTEMPT_KEY = 'examshield:attempt';
@@ -47,6 +47,7 @@
 	let activeExam = $state(null);
 	let examUrl = $state('');
 	let violationCount = $state(0);
+	let unlockCount = $state(0);
 	let secondsLeft = $state(0);
 	let extensionCount = $state(0);
 	let noticeMessage = $state('');
@@ -226,6 +227,7 @@
 		examUrl = payload.url || '';
 		attemptId = payload.attempt.id;
 		violationCount = Number(payload.attempt.violations) || 0;
+		unlockCount = Number(payload.attempt.unlockCount) || 0;
 		extensionCount = Number(payload.attempt.extensionCount) || 0;
 		secondsLeft = Math.max(0, Number(payload.attempt.remainingSeconds) || 0);
 		lockdownReason = '';
@@ -345,6 +347,14 @@
 			if (!isExamActive || attemptId !== checkedId) return;
 			heartbeatFailures = 0;
 			violationCount = Number(payload.attempt.violations) || violationCount;
+			const latestUnlockCount = Number(payload.attempt.unlockCount) || 0;
+			if (latestUnlockCount > unlockCount) {
+				unlockCount = latestUnlockCount;
+				if (phase === SESSION_PHASE.LOCKED) {
+					resumeFromLockdown();
+					showNotice('Guru telah membuka kunci layar. Ujian dilanjutkan.', 'info');
+				}
+			}
 			const latestExtensions = Number(payload.attempt.extensionCount) || 0;
 			if (latestExtensions > extensionCount) {
 				extensionCount = latestExtensions;
@@ -562,11 +572,16 @@
 
 	/** @param {string} pin */
 	async function unlockExam(pin) {
-		await api(`/api/attempts/${encodeURIComponent(attemptId)}/unlock`, {
+		const payload = await api(`/api/attempts/${encodeURIComponent(attemptId)}/unlock`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({ pin, clientId: getClientId() })
 		});
+		unlockCount = Number(payload.attempt?.unlockCount) || unlockCount;
+		resumeFromLockdown();
+	}
+
+	function resumeFromLockdown() {
 		lockdownReason = '';
 		setPhase(SESSION_PHASE.RUNNING);
 		proctor?.resume();

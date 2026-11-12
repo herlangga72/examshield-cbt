@@ -67,6 +67,7 @@
 			expired: 'Waktu Habis',
 			extend: 'Tambah Waktu',
 			unlock: 'Dibuka Guru',
+			'unlock-code': 'Kode Kunci Diperbarui',
 			exit: 'Keluar'
 		};
 		return labels[kind] ?? 'Aktivitas';
@@ -81,6 +82,7 @@
 			expired: 'bg-slate-100 text-slate-600',
 			extend: 'bg-indigo-50 text-indigo-700',
 			unlock: 'bg-emerald-50 text-emerald-700',
+			'unlock-code': 'bg-sky-50 text-sky-700',
 			exit: 'bg-slate-100 text-slate-600'
 		};
 		return badges[kind] ?? 'bg-slate-100 text-slate-600';

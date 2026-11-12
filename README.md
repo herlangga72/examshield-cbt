@@ -23,7 +23,8 @@ Portal CBT dengan SvelteKit SSR, Firebase/Firestore, multi akun guru, password A
 - Jadwal ujian, sesi ujian, log pelanggaran, akun, dan pengaturan disimpan di Firestore. Untuk development tanpa Firebase, tersedia fallback JSON lokal.
 - Webhook Google Sheets dikirim dari server, jadi tidak terkena CORS.
 - Anti-cheat ramah HP: deteksi pindah aplikasi/tab, tombol Back, dan keluar halaman. Layar penuh, blur, dan pintasan hanya memberi peringatan, bukan langsung mengunci. Timer berjalan dari deadline absolut sehingga tidak tertambah saat aplikasi di-background.
-- Endpoint login, PIN ujian, dan PIN keluar dibatasi laju (rate limit) untuk mencegah tebak PIN/password.
+- Setiap sesi siswa punya **kode kunci 6 digit** sendiri. Guru bisa membuka kunci langsung dari halaman **Pengawasan**, atau mengganti kode tanpa membuka kunci. Kode otomatis berganti setiap kali kunci dibuka.
+- Endpoint login, PIN ujian, kode kunci, dan PIN keluar dibatasi laju (rate limit) untuk mencegah tebak PIN/password.
 - Tampilan dioptimalkan untuk HP: header ringkas, tombol minimal 44px, kartu jadwal/rekap di ruang kerja guru, tinggi layar memakai `100dvh`, dan input 16px agar iOS tidak auto-zoom.
 - Layout ujian memakai rantai flex-height eksplisit, sehingga iframe Google Form mengisi sisa tinggi layar di HP maupun laptop.
 
@@ -99,7 +100,8 @@ Dibuat otomatis **hanya saat database pertama kali di-seed**:
 | Superadmin | `superadmin` | `SuperAdmin123` |
 | Guru | `guru` | `Guru123` |
 | PIN ujian default | - | `1234` |
-| PIN keluar / buka kunci | - | `Guru123` |
+| PIN keluar ujian | - | `Guru123` |
+| Kode kunci layar | - | 6 digit, dibuat per siswa |
 
 Setelah database terisi, nilai akun di `.env` tidak lagi menimpa database. Ubah password lewat `/admin`.
 
@@ -111,7 +113,7 @@ Setelah database terisi, nilai akun di `.env` tidak lagi menimpa database. Ubah 
 | `DEFAULT_EXAM_PIN` | Tidak | PIN ujian bawaan. |
 | `TEACHER_USERNAME` / `TEACHER_PASSWORD` | Tidak | Akun guru awal saat seed pertama. |
 | `SUPERADMIN_USERNAME` / `SUPERADMIN_PASSWORD` | Tidak | Akun superadmin awal saat seed pertama. |
-| `EXIT_PIN` | Tidak | PIN guru untuk keluar ujian atau membuka lockdown. |
+| `EXIT_PIN` | Tidak | PIN guru untuk keluar ujian. Kode buka lockdown dibuat per sesi. |
 | `SESSION_SECRET` | Disarankan | Secret HMAC untuk cookie sesi. Wajib diganti di produksi. |
 | `GOOGLE_SHEETS_WEBHOOK_URL` | Tidak | URL Apps Script untuk rekap pelanggaran. |
 | `DATA_DRIVER` | Tidak | `file` atau `firestore`. Kosong = deteksi otomatis. |
@@ -203,7 +205,7 @@ Ambang batas:
 | Hidden < 1,2 detik | Diabaikan (dering, keyboard, dialog izin) |
 | Hidden 1,2-6 detik | 1 pelanggaran + peringatan |
 | Hidden >= 6 detik | Langsung lockdown |
-| 3 pelanggaran | Lockdown, buka dengan PIN guru |
+| 3 pelanggaran | Lockdown, buka dengan kode siswa atau tombol guru |
 | Back ditekan | 1 pelanggaran + peringatan, tetap di halaman ujian |
 
 Yang **tidak** mengunci layar: kehilangan fullscreen, `window.blur`, membuka
@@ -220,9 +222,10 @@ konsisten.
 - `POST /api/exams/[id]/unlock` memvalidasi PIN dengan perbandingan timing-safe, lalu membuat sesi ujian di server.
 - Sesi terikat ke `clientId` perangkat. Perangkat lain dengan NISN yang sama ditolak (`409 other-device`) dan dicatat sebagai pelanggaran.
 - `POST /api/attempts/[id]/resume` memulihkan sesi setelah reload tanpa menambah waktu; reload setelah masa tenggang dicatat sebagai pelanggaran.
-- `POST /api/attempts/[id]/heartbeat` dipanggil halaman ujian setiap 5 detik. Jika guru mengakhiri sesi atau waktu habis, layar siswa langsung ditutup tanpa perlu reload.
+- `POST /api/attempts/[id]/heartbeat` dipanggil halaman ujian setiap 5 detik. Jika guru mengakhiri sesi, membuka kunci, atau waktu habis, layar siswa langsung menyesuaikan tanpa perlu reload.
 - `POST /api/attempts/[id]/violations` adalah satu-satunya jalur penulisan pelanggaran siswa. Server yang menentukan jumlah pelanggaran dan strike, bukan browser.
-- `POST /api/attempts/[id]/unlock` dan `/exit` memerlukan PIN guru. `/force-end` hanya untuk guru yang login.
+- `POST /api/attempts/[id]/unlock` memerlukan kode kunci sesi dan langsung menggantinya. `/exit` memerlukan PIN keluar.
+- `POST /api/attempts/[id]/teacher-unlock` dan `/unlock-code` hanya untuk guru yang login. Keduanya mengganti kode kunci; `teacher-unlock` juga mereset strike dan menutup overlay siswa lewat heartbeat.
 - `GET /api/logs` dan `GET /api/attempts` hanya untuk guru. `POST /api/logs` sudah dihapus agar siswa tidak bisa memalsukan rekap.
 
 Saat waktu habis, sesi ditandai `expired`, layar ujian diblokir, dan siswa

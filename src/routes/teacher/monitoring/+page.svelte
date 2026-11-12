@@ -1,6 +1,7 @@
 <script>
 	import { onMount } from 'svelte';
 	import { api } from '#lib/teacher-api.js';
+	import { EXAM_POLICY } from '#lib/exam-policy.js';
 	import { formatDuration } from '#lib/exam-timer.js';
 	import { mergeAttemptDelta, nextPollDelay, POLLING_POLICY } from '#lib/polling.js';
 	import ExtendTimeModal from '#lib/components/ExtendTimeModal.svelte';
@@ -43,6 +44,11 @@
 	/** @param {any} attempt */
 	function isExpired(attempt) {
 		return attempt.status === 'expired' || Number(attempt.deadline) <= tick + clockOffset;
+	}
+
+	/** @param {any} attempt */
+	function isLocked(attempt) {
+		return !isExpired(attempt) && Number(attempt.strikes) >= EXAM_POLICY.strikesBeforeLockdown;
 	}
 
 	function pageHidden() {
@@ -128,6 +134,56 @@
 			await refresh({ full: true });
 		} catch (err) {
 			error = err instanceof Error ? err.message : 'Gagal mengakhiri sesi.';
+		} finally {
+			busyId = '';
+		}
+	}
+
+	/** @param {any} attempt */
+	async function releaseLock(attempt) {
+		if (
+			!confirm(
+				`Buka kunci layar ${attempt.studentName}? Kode kunci lama langsung tidak berlaku dan kode baru akan dibuat.`
+			)
+		) {
+			return;
+		}
+
+		busyId = attempt.id;
+		error = '';
+		notice = '';
+
+		try {
+			const payload = await api(
+				`/api/attempts/${encodeURIComponent(attempt.id)}/teacher-unlock`,
+				{ method: 'POST' }
+			);
+			const code = payload?.attempt?.unlockCode;
+			notice = `Kunci ${attempt.studentName} dibuka.${code ? ` Kode baru: ${code}.` : ''}`;
+			await refresh({ full: true });
+		} catch (err) {
+			error = err instanceof Error ? err.message : 'Gagal membuka kunci.';
+		} finally {
+			busyId = '';
+		}
+	}
+
+	/** @param {any} attempt */
+	async function refreshCode(attempt) {
+		busyId = attempt.id;
+		error = '';
+		notice = '';
+
+		try {
+			const payload = await api(
+				`/api/attempts/${encodeURIComponent(attempt.id)}/unlock-code`,
+				{ method: 'POST' }
+			);
+			const code = payload?.attempt?.unlockCode;
+			notice = `Kode kunci ${attempt.studentName} diperbarui${code ? `: ${code}` : ''}.`;
+			await refresh({ full: true });
+		} catch (err) {
+			error = err instanceof Error ? err.message : 'Gagal memperbarui kode kunci.';
 		} finally {
 			busyId = '';
 		}
@@ -254,8 +310,18 @@
 							<span class="text-xs font-mono font-bold {remainingClass(attempt)}">
 								{isExpired(attempt) ? 'Waktu Habis' : remaining(attempt)}
 							</span>
-							<p class="text-[10px] font-semibold {isExpired(attempt) ? 'text-rose-600' : 'text-emerald-600'}">
-								{isExpired(attempt) ? 'Perlu perpanjangan' : 'Aktif'}
+							<p
+								class="text-[10px] font-semibold {isExpired(attempt)
+									? 'text-rose-600'
+									: isLocked(attempt)
+										? 'text-rose-600'
+										: 'text-emerald-600'}"
+							>
+								{isExpired(attempt)
+									? 'Perlu perpanjangan'
+									: isLocked(attempt)
+										? 'Terkunci'
+										: 'Aktif'}
 							</p>
 						</div>
 					</div>
@@ -272,6 +338,36 @@
 							</span>
 						{/if}
 					</div>
+					{#if isLocked(attempt)}
+						<div class="rounded-lg border border-rose-200 bg-rose-50 p-2.5 space-y-2">
+							<div class="flex items-start justify-between gap-2">
+								<div>
+									<p class="text-[10px] font-bold uppercase tracking-wide text-rose-600">
+										Kunci Layar Aktif
+									</p>
+									<p class="font-mono text-lg font-bold tracking-[0.25em] text-rose-800">
+										{attempt.unlockCode ?? '------'}
+									</p>
+								</div>
+								<button
+									onclick={() => refreshCode(attempt)}
+									disabled={busyId === attempt.id}
+									title="Ganti kode kunci"
+									class="min-h-11 min-w-11 rounded-lg bg-white border border-rose-200 text-rose-700 hover:bg-rose-100 text-xs font-semibold disabled:opacity-50"
+								>
+									<i class="fas fa-rotate"></i>
+								</button>
+							</div>
+							<button
+								onclick={() => releaseLock(attempt)}
+								disabled={busyId === attempt.id}
+								class="w-full min-h-11 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold disabled:opacity-50"
+							>
+								<i class="fas fa-lock-open me-1"></i>
+								{busyId === attempt.id ? 'Memproses...' : 'Buka Kunci Layar'}
+							</button>
+						</div>
+					{/if}
 					<div class="flex gap-2">
 						<button
 							onclick={() => (extendTarget = attempt)}
@@ -303,6 +399,7 @@
 						<th class="p-3">Mapel</th>
 						<th class="p-3">Sisa Waktu</th>
 						<th class="p-3">Status</th>
+						<th class="p-3">Kode Kunci</th>
 						<th class="p-3">Pelanggaran</th>
 						<th class="p-3">Strike</th>
 						<th class="p-3">Mulai</th>
@@ -327,10 +424,35 @@
 								<span
 									class="px-2 py-1 rounded font-semibold {isExpired(attempt)
 										? 'bg-rose-50 text-rose-700'
-										: 'bg-emerald-50 text-emerald-700'}"
+										: isLocked(attempt)
+											? 'bg-rose-50 text-rose-700'
+											: 'bg-emerald-50 text-emerald-700'}"
 								>
-									{isExpired(attempt) ? 'Waktu Habis' : 'Aktif'}
+									{isExpired(attempt)
+										? 'Waktu Habis'
+										: isLocked(attempt)
+											? 'Terkunci'
+											: 'Aktif'}
 								</span>
+							</td>
+							<td class="p-3">
+								{#if isLocked(attempt)}
+									<div class="flex items-center gap-1.5">
+										<span class="font-mono font-bold tracking-widest text-rose-700">
+											{attempt.unlockCode ?? '------'}
+										</span>
+										<button
+											onclick={() => refreshCode(attempt)}
+											disabled={busyId === attempt.id}
+											title="Ganti kode kunci"
+											class="min-h-11 min-w-11 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold disabled:opacity-50"
+										>
+											<i class="fas fa-rotate"></i>
+										</button>
+									</div>
+								{:else}
+									<span class="text-slate-300">-</span>
+								{/if}
 							</td>
 							<td class="p-3">
 								<span class="px-2 py-1 rounded bg-amber-50 text-amber-700 font-semibold">
@@ -343,6 +465,15 @@
 							</td>
 							<td class="p-3 text-center">
 								<div class="flex items-center justify-center gap-1.5">
+									{#if isLocked(attempt)}
+										<button
+											onclick={() => releaseLock(attempt)}
+											disabled={busyId === attempt.id}
+											class="min-h-11 px-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold disabled:opacity-50"
+										>
+											<i class="fas fa-lock-open me-1"></i> Buka Kunci
+										</button>
+									{/if}
 									<button
 										onclick={() => (extendTarget = attempt)}
 										disabled={busyId === attempt.id}

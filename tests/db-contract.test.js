@@ -56,9 +56,11 @@ test('file driver fulfills the account, exam, attempt, settings, and persistence
 			violations: 0,
 			strikes: 0,
 			unlockCount: 0,
+			unlockCode: '123456',
 			extensionCount: 0
 		});
 		assert.equal((await db.findAttempt(attempt.id))?.id, attempt.id);
+		assert.equal((await db.findAttempt(attempt.id))?.unlockCode, '123456');
 		const attemptStatus = await db.findAttemptStatus(attempt.id);
 		assert.equal(attemptStatus?.status, 'active');
 		assert.equal(attemptStatus?.deadline, attempt.deadline);
@@ -80,6 +82,7 @@ test('file driver fulfills the account, exam, attempt, settings, and persistence
 		assert.equal((await persistedDb.findAccountById(account.id))?.username, 'guru_updated');
 		assert.equal((await persistedDb.findExam(exam.id))?.subject, 'Matematika');
 		assert.equal((await persistedDb.findAttempt(attempt.id))?.status, 'submitted');
+		assert.equal((await persistedDb.findAttempt(attempt.id))?.unlockCode, '123456');
 		assert.equal((await persistedDb.getSettings()).webhookUrl, 'https://example.com/webhook');
 
 		assert.equal(await db.deleteAccount(account.id), true);

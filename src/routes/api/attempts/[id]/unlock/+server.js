@@ -1,5 +1,4 @@
 import { json } from '@sveltejs/kit';
-import { verifyExitPin } from '#lib/server/auth.js';
 import { toClientAttempt, unlockAttempt } from '#lib/server/attempts.js';
 import { errorResponse, readJson } from '#lib/server/http.js';
 import { consume, rateKey, reset } from '#lib/server/rate-limit.js';
@@ -26,14 +25,9 @@ export async function POST(event) {
 	if (clientId.length < 8) {
 		return json({ message: 'Identitas perangkat tidak valid.' }, { status: 400 });
 	}
-	if (!verifyExitPin(pin)) {
-		return json({ message: 'PIN Guru Salah! Konfirmasi dengan pengawas Anda.' }, { status: 401 });
-	}
-
-	reset(key);
-
 	try {
-		const attempt = await unlockAttempt(params.id, clientId);
+		const attempt = await unlockAttempt(params.id, clientId, pin);
+		reset(key);
 		return json({ ok: true, attempt: toClientAttempt(attempt) });
 	} catch (error) {
 		return errorResponse(error);
