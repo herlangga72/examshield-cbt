@@ -1,12 +1,10 @@
 <script>
 	/**
 	 * @type {{
-	 *   student: { name: string, nisn: string },
-	 *   isTeacher: boolean,
-	 *   onOpenTeacher: () => void
+	 *   student: { name: string, nisn: string }
 	 * }}
 	 */
-	let { student, isTeacher, onOpenTeacher } = $props();
+	let { student } = $props();
 </script>
 
 <header
@@ -34,13 +32,5 @@
 			</div>
 		{/if}
 
-		<button
-			id="btnOpenTeacherModal"
-			onclick={onOpenTeacher}
-			class="bg-indigo-800 hover:bg-indigo-700 text-indigo-100 text-xs md:text-sm px-3 py-2 min-h-11 rounded-lg border border-indigo-600 transition flex items-center gap-2"
-		>
-			<i class={isTeacher ? 'fas fa-sliders' : 'fas fa-user-tie'}></i>
-			<span>{isTeacher ? 'Panel Guru' : 'Mode Guru'}</span>
-		</button>
 	</div>
 </header>

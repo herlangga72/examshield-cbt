@@ -1,5 +1,6 @@
 <script>
 	import Modal from '#lib/components/Modal.svelte';
+	import LoginPanel from '#lib/components/LoginPanel.svelte';
 
 	let { data } = $props();
 
@@ -262,21 +263,12 @@
 
 	<main class="max-w-6xl mx-auto w-full p-4 md:p-6 space-y-6">
 		{#if !data.database}
-			<div
-				class="max-w-md mx-auto bg-white rounded-xl shadow-lg p-6 border border-slate-200 mt-10"
+			<LoginPanel
+				title="Login Superadmin"
+				subtitle="Panel ini hanya dapat diakses oleh akun dengan role superadmin."
+				icon="fa-user-shield"
+				extraClass="mt-10"
 			>
-				<div class="text-center mb-6">
-					<div
-						class="w-16 h-16 bg-indigo-100 text-indigo-700 rounded-full flex items-center justify-center mx-auto mb-3 text-2xl"
-					>
-						<i class="fas fa-user-shield"></i>
-					</div>
-					<h2 class="text-xl font-bold">Login Superadmin</h2>
-					<p class="text-xs text-slate-500 mt-1">
-						Panel ini hanya dapat diakses oleh akun dengan role superadmin.
-					</p>
-				</div>
-
 				{#if data.user && data.user.role !== 'superadmin'}
 					<div
 						class="bg-amber-50 border border-amber-200 text-amber-900 rounded-lg p-3 text-xs mb-4"
@@ -304,7 +296,7 @@
 							bind:value={loginUsername}
 							required
 							autocomplete="username"
-							class="w-full px-3 py-2 rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 outline-none text-sm"
+							class="w-full px-4 py-2.5 rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 outline-none text-base sm:text-sm"
 						/>
 					</div>
 					<div>
@@ -317,21 +309,24 @@
 							bind:value={loginPassword}
 							required
 							autocomplete="current-password"
-							class="w-full px-3 py-2 rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 outline-none text-sm"
+							class="w-full px-4 py-2.5 rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 outline-none text-base sm:text-sm"
 						/>
 					</div>
-					{#if loginError}
-						<p class="text-xs text-rose-600 font-medium">{loginError}</p>
-					{/if}
+					<div class="min-h-5" aria-live="polite">
+						{#if loginError}
+							<p class="text-xs text-rose-600 font-medium">{loginError}</p>
+						{/if}
+					</div>
 					<button
 						type="submit"
 						disabled={loginLoading}
-						class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5 rounded-lg text-sm shadow disabled:opacity-60"
+						class="w-full min-h-11 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-3 rounded-lg text-sm shadow disabled:opacity-60 flex items-center justify-center gap-2"
 					>
+						{#if loginLoading}<i class="fas fa-circle-notch fa-spin"></i>{/if}
 						{loginLoading ? 'Memeriksa...' : 'Masuk Dashboard'}
 					</button>
 				</form>
-			</div>
+			</LoginPanel>
 		{:else}
 			{#if pageError}
 				<div class="bg-rose-50 border border-rose-200 text-rose-700 rounded-lg p-3 text-sm">

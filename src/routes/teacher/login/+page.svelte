@@ -1,6 +1,7 @@
 <script>
 	import { goto } from '$app/navigation';
 	import { api } from '#lib/teacher-api.js';
+	import LoginPanel from '#lib/components/LoginPanel.svelte';
 
 	let { data } = $props();
 
@@ -44,12 +45,11 @@
 			<p class="text-sm text-slate-500 mt-1">Ruang kerja guru dan pengawas</p>
 		</div>
 
-		<div class="bg-white rounded-2xl shadow-lg border border-slate-200 p-5 sm:p-6">
-			<h1 class="font-bold text-lg text-slate-800 mb-1">Masuk Mode Guru</h1>
-			<p class="text-xs text-slate-500 mb-5">
-				Gunakan akun guru atau superadmin untuk mengelola ujian dan memantau siswa.
-			</p>
-
+		<LoginPanel
+			title="Masuk Mode Guru"
+			subtitle="Gunakan akun guru atau superadmin untuk mengelola ujian dan memantau siswa."
+			icon="fa-user-tie"
+		>
 			<form onsubmit={submit} class="space-y-4">
 				<div>
 					<label for="teacherUser" class="block text-xs font-semibold text-slate-600 uppercase mb-1"
@@ -62,7 +62,7 @@
 						required
 						autocomplete="username"
 						placeholder="Masukkan Username Guru"
-						class="w-full px-3 py-2.5 rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 outline-none text-base sm:text-sm"
+						class="w-full px-4 py-2.5 rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 outline-none text-base sm:text-sm"
 					/>
 				</div>
 
@@ -77,29 +77,34 @@
 						required
 						autocomplete="current-password"
 						placeholder="Masukkan Password"
-						class="w-full px-3 py-2.5 rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 outline-none text-base sm:text-sm"
+						class="w-full px-4 py-2.5 rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 outline-none text-base sm:text-sm"
 					/>
 				</div>
 
-				{#if error}
-					<p class="text-xs text-rose-600 font-medium" role="alert">{error}</p>
-				{/if}
+				<div class="min-h-5" aria-live="polite">
+					{#if error}
+						<p class="text-xs text-rose-600 font-medium" role="alert">{error}</p>
+					{/if}
+				</div>
 
 				<button
 					type="submit"
 					disabled={loading}
-					class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-3 min-h-11 rounded-lg text-sm shadow transition disabled:opacity-60"
+					class="w-full min-h-11 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-3 rounded-lg text-sm shadow transition disabled:opacity-60 flex items-center justify-center gap-2"
 				>
+					{#if loading}<i class="fas fa-circle-notch fa-spin"></i>{/if}
 					{loading ? 'Memeriksa...' : 'Masuk Panel Guru'}
 				</button>
 			</form>
 
-			<a
-				href="/"
-				class="mt-4 min-h-11 flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-indigo-700"
-			>
-				<i class="fas fa-arrow-left"></i> Kembali ke portal siswa
-			</a>
-		</div>
+			{#snippet footer()}
+				<a
+					href="/"
+					class="min-h-11 flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-indigo-700"
+				>
+					<i class="fas fa-arrow-left"></i> Kembali ke portal siswa
+				</a>
+			{/snippet}
+		</LoginPanel>
 	</div>
 </div>

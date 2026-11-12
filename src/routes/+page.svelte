@@ -1,6 +1,5 @@
 <script>
 	import { onMount } from 'svelte';
-	import { goto } from '$app/navigation';
 	import Header from '#lib/components/Header.svelte';
 	import StudentLogin from '#lib/components/StudentLogin.svelte';
 	import ExamSelect from '#lib/components/ExamSelect.svelte';
@@ -752,7 +751,7 @@
 		? 'h-[100dvh] overflow-hidden'
 		: 'min-h-[100dvh]'}"
 >
-	<Header {student} isTeacher={data.isTeacher} onOpenTeacher={() => goto('/teacher')} />
+	<Header {student} />
 
 	<main class="flex-1 flex flex-col p-4 md:p-6 max-w-7xl mx-auto w-full relative min-h-0">
 		{#if step === 'login'}
