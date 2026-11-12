@@ -1,4 +1,5 @@
-FROM oven/bun:1.4.2-debian AS build
+# Bun compile.aot and compile.trim are canary-only in the 1.4.x line.
+FROM oven/bun:canary AS build
 
 WORKDIR /app
 
@@ -10,10 +11,15 @@ COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
 
 COPY . .
-RUN bun run build:binary
-RUN mkdir -p /app/runtime-tmp && touch /app/runtime-tmp/.keep
+RUN bun run build
+RUN bun scripts/build-aot-binary.mjs
+RUN mkdir -p /app/runtime-tmp && chmod 1777 /app/runtime-tmp && touch /app/runtime-tmp/.keep
+RUN printf 'root:x:0:0:root:/root:/sbin/nologin\nnonroot:x:65532:65532:nonroot:/home/nonroot:/sbin/nologin\n' > /app/passwd
+RUN printf 'root:x:0:\nnonroot:x:65532:\n' > /app/group
 
-FROM gcr.io/distroless/cc-debian12:nonroot AS runtime
+# Scratch keeps the image small. The copied libraries are the runtime set
+# reported by ldd for the compiled Bun binary plus NSS/DNS and CA roots.
+FROM scratch AS runtime
 
 WORKDIR /app
 
@@ -21,11 +27,25 @@ ENV NODE_ENV=production
 ENV PORT=8080
 ENV HOST=0.0.0.0
 ENV DATA_DIR=/tmp/data
+ENV HOME=/tmp
 
-COPY --from=build --chown=nonroot:nonroot /app/examshield /app/examshield
-COPY --from=build --chown=nonroot:nonroot /app/runtime-tmp/ /tmp/
+COPY --from=build --chown=65532:65532 /app/examshield /app/examshield
+COPY --from=build --chown=65532:65532 /app/runtime-tmp/ /tmp/
+COPY --from=build /app/passwd /etc/passwd
+COPY --from=build /app/group /etc/group
+COPY --from=build /lib64/ld-linux-x86-64.so.2 /lib64/ld-linux-x86-64.so.2
+COPY --from=build /lib/x86_64-linux-gnu/libc.so.6 /lib/x86_64-linux-gnu/libc.so.6
+COPY --from=build /lib/x86_64-linux-gnu/libpthread.so.0 /lib/x86_64-linux-gnu/libpthread.so.0
+COPY --from=build /lib/x86_64-linux-gnu/libdl.so.2 /lib/x86_64-linux-gnu/libdl.so.2
+COPY --from=build /lib/x86_64-linux-gnu/libm.so.6 /lib/x86_64-linux-gnu/libm.so.6
+COPY --from=build /lib/x86_64-linux-gnu/libnss_compat.so.2 /lib/x86_64-linux-gnu/libnss_compat.so.2
+COPY --from=build /lib/x86_64-linux-gnu/libnss_dns.so.2 /lib/x86_64-linux-gnu/libnss_dns.so.2
+COPY --from=build /lib/x86_64-linux-gnu/libnss_files.so.2 /lib/x86_64-linux-gnu/libnss_files.so.2
+COPY --from=build /lib/x86_64-linux-gnu/libresolv.so.2 /lib/x86_64-linux-gnu/libresolv.so.2
+COPY --from=build /etc/nsswitch.conf /etc/nsswitch.conf
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 
-USER nonroot:nonroot
+USER 65532:65532
 
 EXPOSE 8080
 

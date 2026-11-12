@@ -18,30 +18,25 @@ jobs:
       - run: bun test
       - run: node --test tests/
 
-  binary:
+  docker:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.2
-      - run: bun install --frozen-lockfile
-      - run: bun run build:binary
-      - name: Smoke test the binary
+      - run: docker build -t examshield:ci .
+      - name: Smoke test the image
         run: |
-          ./examshield &
-          pid=$!
-          trap "kill $pid" EXIT
-          for i in $(seq 1 20); do
+          docker run -d --name examshield-ci -p 3000:8080 \
+            -e SESSION_SECRET=ci-secret-ci-secret-ci-secret \
+            -e DATA_DRIVER=file \
+            -e DATA_DIR=/tmp/examshield-ci \
+            examshield:ci
+          trap "docker rm -f examshield-ci" EXIT
+          for i in $(seq 1 30); do
             if curl --fail http://127.0.0.1:3000/; then exit 0; fi
             sleep 1
           done
+          docker logs examshield-ci
           exit 1
-        env:
-          PORT: 3000
-          DATA_DRIVER: file
-          SESSION_SECRET: ci-secret-ci-secret-ci-secret
-          DATA_DIR: /tmp/examshield-ci
 
   e2e:
     runs-on: ubuntu-latest

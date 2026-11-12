@@ -63,6 +63,14 @@ bun run build:binary
 
 Binary `examshield` sudah memuat server SvelteKit dan seluruh aset client. Di production, password memakai `Bun.password` (Argon2id). Node tetap memakai paket `argon2` untuk development dan test.
 
+Untuk image produksi, Dockerfile memakai binary AOT yang di-trim:
+
+```bash
+bun run build:binary:aot
+```
+
+Perintah ini membutuhkan Bun canary yang mendukung `Bun.build` dengan `compile.aot` dan `compile.trim`. Hasilnya sekitar 66 MB, dan image scratch final sekitar 71 MB. Build binary biasa tetap tersedia lewat `bun run build:binary` untuk development dan smoke test Node.
+
 ## Arsitektur
 
 Peta batas modul lengkap tersedia di [`docs/architecture.md`](docs/architecture.md).
@@ -334,9 +342,11 @@ mengubah `cloudbuild.yaml`, jalankan:
 ```
 firebase.json                  konfigurasi emulator Firestore + Hosting rewrite
 firestore.rules                tolak akses langsung dari client
-Dockerfile                     image produksi Bun + binary tunggal untuk Cloud Run
+Dockerfile                     image scratch + binary Bun AOT untuk Cloud Run
 cloudbuild.yaml                pipeline Cloud Build dari GitHub
 scripts/deploy-production.sh   build + deploy Cloud Run, rules, dan Hosting
+scripts/build-aot-binary.mjs   build binary AOT yang di-trim untuk Docker
+scripts/build-bun-binary.mjs   build binary Bun biasa untuk development
 docs/architecture.md            peta batas modul dan alur request
 src/
   env.js                       definisi env server-only
