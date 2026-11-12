@@ -18,11 +18,16 @@ export async function POST({ request, locals }) {
 	const body = await readJson(request);
 	if (body instanceof Response) return body;
 
+	const role = body.role === undefined ? 'teacher' : String(body.role);
+	if (role !== 'teacher' && role !== 'superadmin') {
+		return json({ message: 'Role tidak valid.' }, { status: 400 });
+	}
+
 	try {
 		const account = await createAccount({
 			username: String(body.username ?? ''),
 			password: String(body.password ?? ''),
-			role: body.role === 'superadmin' ? 'superadmin' : 'teacher'
+			role
 		});
 		return json({ account }, { status: 201 });
 	} catch (error) {

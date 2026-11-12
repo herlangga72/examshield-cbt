@@ -19,12 +19,18 @@ test('file driver fulfills the account, exam, attempt, settings, and persistence
 			passwordHash: 'hash',
 			role: 'teacher',
 			active: true,
+			sessionVersion: 0,
 			createdAt,
 			updatedAt: createdAt
 		});
 		assert.equal((await db.findAccountByUsername('guru_uji'))?.id, account.id);
 		assert.equal((await db.findAccountById(account.id))?.username, 'guru_uji');
-		assert.equal((await db.updateAccount(account.id, { username: 'guru_updated' }))?.username, 'guru_updated');
+		const updatedAccount = await db.updateAccount(account.id, {
+			username: 'guru_updated',
+			sessionVersion: 1
+		});
+		assert.equal(updatedAccount?.username, 'guru_updated');
+		assert.equal(updatedAccount?.sessionVersion, 1);
 		assert.equal((await db.findAccountByUsername('guru_updated'))?.id, account.id);
 		assert.ok((await db.countActiveSuperadmins()) >= 1);
 

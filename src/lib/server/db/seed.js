@@ -9,7 +9,7 @@ const SUPERADMIN_USERNAME = process.env.SUPERADMIN_USERNAME || 'superadmin';
 const TEACHER_PASSWORD = process.env.TEACHER_PASSWORD || 'Guru123';
 const TEACHER_USERNAME = process.env.TEACHER_USERNAME || 'guru';
 
-/** @typedef {{ id:string, username:string, passwordHash:string, role:'teacher'|'superadmin', active:boolean, createdAt:string, updatedAt:string }} Account */
+/** @typedef {{ id:string, username:string, passwordHash:string, role:'teacher'|'superadmin', active:boolean, sessionVersion:number, createdAt:string, updatedAt:string }} Account */
 /** @typedef {{ id:string, subject:string, date:string, startTime:string, endTime:string, duration:number, pin:string, url:string, usesGlobalUrl:boolean }} Exam */
 /** @typedef {{ googleFormUrl:string, webhookUrl:string, initialized:boolean, updatedAt:string }} Settings */
 
@@ -51,6 +51,7 @@ export async function buildSeedAccounts() {
 			passwordHash: await hashPassword(password),
 			role,
 			active: true,
+			sessionVersion: 0,
 			createdAt: now,
 			updatedAt: now
 		});

@@ -9,6 +9,11 @@ const COOKIE_NAME = '__session';
 const LEGACY_COOKIE_NAME = 'examshield_session';
 const SESSION_MAX_AGE = 12 * 60 * 60; // 12 hours
 
+// A valid Argon2id hash used only to keep unknown/inactive login attempts as
+// slow as real ones, preventing username enumeration through response timing.
+const DUMMY_PASSWORD_HASH =
+	'$argon2id$v=19$m=19456,t=2,p=1$7rz19ae+PmtA/N0XqigRx4/jjahCSgKVFJZ9XdGvGCo$LIqsux74zHpxoelS86z4m6fWZylaXLll6lSXKAi3eog';
+
 function secret() {
 	return SESSION_SECRET || 'examshield-dev-secret-change-me';
 }
@@ -34,13 +39,14 @@ function safeEqual(a, b) {
 }
 
 /**
- * @param {{ id:string, username:string, role:string }} account
+ * @param {{ id:string, username:string, role:string, sessionVersion?:number }} account
  */
 function createToken(account) {
 	const payload = JSON.stringify({
 		i: account.id,
 		u: account.username,
 		r: account.role,
+		sv: Number(account.sessionVersion) || 0,
 		t: Date.now()
 	});
 	const encoded = Buffer.from(payload, 'utf8').toString('base64url');
@@ -72,10 +78,11 @@ function verifyToken(token) {
  */
 export async function verifyAccountCredentials(username, password) {
 	const account = await findAccountByUsername(username);
-	if (!account || !account.active) return null;
-
-	const valid = await verifyPassword(account.passwordHash, String(password ?? ''));
-	if (!valid) return null;
+	const valid = await verifyPassword(
+		account?.active ? account.passwordHash : DUMMY_PASSWORD_HASH,
+		String(password ?? '')
+	);
+	if (!account || !account.active || !valid) return null;
 
 	return account;
 }
@@ -91,6 +98,7 @@ export async function resolveSession(cookies) {
 
 	const account = await findAccountById(payload.i);
 	if (!account || !account.active) return null;
+	if ((Number(payload.sv) || 0) !== (Number(account.sessionVersion) || 0)) return null;
 
 	return {
 		id: account.id,

@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { readJson, requireTeacher } from '#lib/server/http.js';
 import { getSettings, saveSettings } from '#lib/server/store.js';
+import { isAllowedWebhookUrl } from '#lib/server/webhook.js';
 
 /** @type {import('./$types').RequestHandler} */
 export async function GET({ locals }) {
@@ -19,13 +20,14 @@ export async function POST({ request, locals }) {
 	if (body instanceof Response) return body;
 
 	const webhookUrl = String(body.webhookUrl ?? '').trim();
-	if (webhookUrl) {
-		try {
-			const parsed = new URL(webhookUrl);
-			if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('protocol');
-		} catch {
-			return json({ message: 'URL webhook tidak valid.' }, { status: 400 });
-		}
+	if (webhookUrl && !isAllowedWebhookUrl(webhookUrl)) {
+		return json(
+			{
+				message:
+					'URL webhook harus berupa https://script.google.com/macros/... dari Apps Script.'
+			},
+			{ status: 400 }
+		);
 	}
 
 	const settings = await saveSettings({ webhookUrl });

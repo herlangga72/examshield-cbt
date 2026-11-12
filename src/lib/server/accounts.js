@@ -35,7 +35,7 @@ export function validatePassword(password) {
  * @param {{ passwordHash?: string, [key: string]: any }} account
  */
 export function toPublicAccount(account) {
-	const { passwordHash, ...rest } = account;
+	const { passwordHash, sessionVersion, ...rest } = account;
 	return rest;
 }
 
@@ -66,7 +66,11 @@ export async function createAccount(input) {
 	validateUsername(username);
 	validatePassword(input.password);
 
-	const role = input.role && ROLES.has(input.role) ? input.role : 'teacher';
+	let role = 'teacher';
+	if (input.role !== undefined) {
+		if (!ROLES.has(input.role)) throw new AppError('Role tidak valid.', { code: 'account-invalid' });
+		role = input.role;
+	}
 
 	const existing = await db.findAccountByUsername(username);
 	if (existing) throw new AppError('Username sudah dipakai.', { status: 409, code: 'username-taken' });
@@ -78,6 +82,7 @@ export async function createAccount(input) {
 		passwordHash: await hashPassword(input.password),
 		role,
 		active: input.active !== false,
+		sessionVersion: 0,
 		createdAt: now,
 		updatedAt: now
 	};
@@ -118,6 +123,7 @@ export async function updateAccount(id, patch, actorId) {
 	if (patch.password !== undefined) {
 		validatePassword(patch.password);
 		changes.passwordHash = await hashPassword(patch.password);
+		changes.sessionVersion = (Number(existing.sessionVersion) || 0) + 1;
 	}
 
 	let nextRole = existing.role;

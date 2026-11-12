@@ -19,9 +19,17 @@ export async function PATCH({ params, request, locals }) {
 		patch.password = String(body.password);
 	}
 	if (body.role !== undefined) {
-		patch.role = body.role === 'superadmin' ? 'superadmin' : 'teacher';
+		if (body.role !== 'teacher' && body.role !== 'superadmin') {
+			return json({ message: 'Role tidak valid.' }, { status: 400 });
+		}
+		patch.role = body.role;
 	}
-	if (body.active !== undefined) patch.active = body.active === true;
+	if (body.active !== undefined) {
+		if (typeof body.active !== 'boolean') {
+			return json({ message: 'Status aktif tidak valid.' }, { status: 400 });
+		}
+		patch.active = body.active;
+	}
 
 	try {
 		const account = await updateAccount(params.id, patch, locals.user.id);
