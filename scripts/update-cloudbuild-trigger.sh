@@ -8,13 +8,16 @@ REGION="${CLOUD_RUN_REGION:-asia-southeast2}"
 TRIGGER="${CLOUDBUILD_TRIGGER:-examshield-github-push}"
 CI_SA="projects/$PROJECT/serviceAccounts/examshield-cicd@$PROJECT.iam.gserviceaccount.com"
 
-if ! gcloud builds triggers describe "$TRIGGER" --project="$PROJECT" --region="$REGION" >/dev/null 2>&1; then
+TRIGGER_ID="$(gcloud builds triggers describe "$TRIGGER" --project="$PROJECT" --region="$REGION" --format='value(id)')"
+if [[ -z "$TRIGGER_ID" ]]; then
 	echo "Trigger $TRIGGER not found." >&2
 	exit 1
 fi
 
-gcloud builds triggers delete "$TRIGGER" --project="$PROJECT" --region="$REGION" --quiet
+gcloud builds triggers delete "$TRIGGER_ID" --project="$PROJECT" --region="$REGION" --quiet
 
+# The GitHub webhook URL uses the trigger name, not the resource ID, so
+# recreating the trigger with the same name keeps the existing hook valid.
 gcloud builds triggers create webhook \
 	--name="$TRIGGER" \
 	--project="$PROJECT" \

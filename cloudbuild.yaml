@@ -98,7 +98,7 @@ steps:
           --quiet
 
   - id: deploy-hosting
-    name: node:22-bookworm-slim
+    name: node:24-bookworm-slim
     dir: '${_SRC}'
     entrypoint: bash
     args:
