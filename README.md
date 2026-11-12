@@ -63,6 +63,25 @@ bun run build:binary
 
 Binary `examshield` sudah memuat server SvelteKit dan seluruh aset client. Di production, password memakai `Bun.password` (Argon2id). Node tetap memakai paket `argon2` untuk development dan test.
 
+## Arsitektur
+
+Peta batas modul lengkap tersedia di [`docs/architecture.md`](docs/architecture.md).
+
+- Browser memanggil SvelteKit route, lalu route meneruskan pekerjaan ke `src/lib/server` dan database.
+- UI memakai client API bersama, bukan menggandakan `fetch` dan penanganan error.
+- Route menangani HTTP secara tipis, sedangkan modul domain menangani aturan aplikasi.
+- Database dipilih melalui `src/lib/server/db/index.js`, dengan driver JSON lokal atau Firestore.
+
+## Tes
+
+```bash
+bun run check
+bun test
+bun run test:e2e
+```
+
+Untuk coverage runtime Node, jalankan `node --test tests/`.
+
 ## Akun awal
 
 Dibuat otomatis **hanya saat database pertama kali di-seed**:
@@ -318,15 +337,19 @@ firestore.rules                tolak akses langsung dari client
 Dockerfile                     image produksi Bun + binary tunggal untuk Cloud Run
 cloudbuild.yaml                pipeline Cloud Build dari GitHub
 scripts/deploy-production.sh   build + deploy Cloud Run, rules, dan Hosting
+docs/architecture.md            peta batas modul dan alur request
 src/
   env.js                       definisi env server-only
   hooks.server.js              validasi sesi multi-akun per request
+  lib/api/client.js            client API bersama untuk UI
+  lib/server/http.js           batas HTTP dan guard server
+  lib/server/errors.js         error aplikasi dan attempt
   lib/server/accounts.js       CRUD akun + validasi role/password
   lib/server/password.js       hash/verify Argon2id
   lib/server/auth.js           cookie sesi + PIN keluar
   lib/server/store.js          API data ujian/log/pengaturan
   lib/server/db/index.js       pemilih driver file/firestore
-  lib/server/db/file.js        fallback JSON lokal
+  lib/server/db/file.js        fallback JSON lokal + kontrak database
   lib/server/db/firestore.js   driver Firestore
   lib/components/*.svelte      UI portal
   routes/+page.server.js       load SSR portal
