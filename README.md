@@ -310,9 +310,10 @@ Repo GitHub: `herlangga72/examshield-cbt` (private).
 Setiap push ke branch `master` memicu Cloud Build lewat GitHub webhook:
 
 1. Cloud Build clone repo memakai deploy key read-only dari Secret Manager.
-2. Docker image dibangun dan di-push ke Artifact Registry.
-3. Cloud Run dideploy ulang dengan image baru.
-4. Firestore rules dan Firebase Hosting dideploy ulang.
+2. Quality gate menjalankan `bun install --frozen-lockfile`, `bun run check`, dan `bun test`.
+3. Docker image AOT scratch dibangun dan di-push ke Artifact Registry.
+4. Cloud Run dideploy ulang dengan image baru.
+5. Firestore rules dan Firebase Hosting dideploy ulang.
 
 Konfigurasi pipeline ada di `cloudbuild.yaml`. Nilai sensitif dibaca dari
 Secret Manager:
@@ -328,7 +329,19 @@ github-deploy-key
 ```
 
 `scripts/deploy-production.sh` menyinkronkan nilai dari
-`.deploy-credentials.txt` ke Secret Manager sebelum deploy manual.
+`.deploy-credentials.txt` ke Secret Manager sebelum deploy manual. Script yang
+sama menjalankan `bun run check`, `bun test`, dan `node --test tests/*.test.js`
+sebelum deploy.
+
+GitHub Actions CI berjalan terpisah pada setiap push dan pull request:
+
+- `quality`: check, Bun test, dan Node test.
+- `e2e`: login dan alur siswa di Chromium.
+- `docker`: build image produksi dan smoke test HTTP.
+
+Cloud Build memakai `_BUN_IMAGE` yang dipin ke digest canary yang sama dengan
+`BUN_IMAGE` di `Dockerfile`. Saat memperbarui canary, ubah kedua nilai tersebut,
+jalankan quality gate, lalu deploy.
 
 Trigger webhook menyimpan salinan `cloudbuild.yaml` saat dibuat. Setelah
 mengubah `cloudbuild.yaml`, jalankan:

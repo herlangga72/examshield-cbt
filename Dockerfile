@@ -1,5 +1,8 @@
 # Bun compile.aot and compile.trim are canary-only in the 1.4.x line.
-FROM oven/bun:canary AS build
+# Pin the canary digest so CI/CD builds are reproducible. Override BUN_IMAGE
+# to test a newer canary before updating this digest.
+ARG BUN_IMAGE=oven/bun:canary@sha256:2d64ae2d0789e0db8f6cbaac3c6197e81fa9fae1aa741ff6c291277e127f495e
+FROM ${BUN_IMAGE} AS build
 
 WORKDIR /app
 

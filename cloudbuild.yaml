@@ -4,6 +4,7 @@ substitutions:
   _REGION: asia-southeast2
   _SERVICE: examshield
   _IMAGE: asia-southeast2-docker.pkg.dev/examshield-cbt-2026/examshield/app
+  _BUN_IMAGE: oven/bun:canary@sha256:2d64ae2d0789e0db8f6cbaac3c6197e81fa9fae1aa741ff6c291277e127f495e
 
 availableSecrets:
   secretManager:
@@ -36,10 +37,24 @@ steps:
         export GIT_SSH_COMMAND="ssh -i /root/.ssh/id_ed25519 -o StrictHostKeyChecking=accept-new"
         git clone --depth 1 --branch master "$_REPO_URL" "$_SRC"
 
+  - id: quality
+    name: ${_BUN_IMAGE}
+    dir: '${_SRC}'
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        bun install --frozen-lockfile
+        bun run check
+        bun test
+
   - id: build
     name: gcr.io/cloud-builders/docker
     args:
       - build
+      - --build-arg
+      - BUN_IMAGE=${_BUN_IMAGE}
       - --tag
       - ${_IMAGE}:$BUILD_ID
       - --tag

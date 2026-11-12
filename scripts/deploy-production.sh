@@ -35,6 +35,11 @@ for value in "$SUPERADMIN_PASSWORD" "$TEACHER_PASSWORD" "$EXIT_PIN" "$DEFAULT_EX
 	fi
 done
 
+echo "Running quality checks..."
+bun run check
+bun test
+node --test tests/*.test.js
+
 upsert_secret() {
 	local name="$1"
 	local value="$2"
