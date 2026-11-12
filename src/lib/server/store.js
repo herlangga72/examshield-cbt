@@ -71,14 +71,24 @@ export async function examUrl(exam) {
 	return resolveExamUrl(exam, settings);
 }
 
-/** @returns {Promise<ViolationLog[]>} */
-export async function listLogs() {
-	return db.listLogs();
+/** @param {number} [limit] @returns {Promise<ViolationLog[]>} */
+export async function listRecentLogs(limit = 500) {
+	return db.listRecentLogs(limit);
 }
 
-/** @returns {Promise<Attempt[]>} */
-export async function listAttempts() {
-	return db.listAttempts();
+/** @param {string} since @param {number} [limit] @returns {Promise<ViolationLog[]>} */
+export async function listLogsSince(since, limit = 1000) {
+	return db.listLogsSince(since, limit);
+}
+
+/** @param {number} [limit] @returns {Promise<Attempt[]>} */
+export async function listAttempts(limit = 500) {
+	return db.listAttempts(limit);
+}
+
+/** @param {number} [limit] @returns {Promise<Attempt[]>} */
+export async function listActiveAttempts(limit = 500) {
+	return db.listActiveAttempts(limit);
 }
 
 /** @param {string} id @returns {Promise<Attempt|null>} */
@@ -91,9 +101,9 @@ export async function findAttemptStatus(id) {
 	return db.findAttemptStatus(id);
 }
 
-/** @param {string} since @returns {Promise<Attempt[]>} */
-export async function listAttemptsUpdatedSince(since) {
-	return db.listAttemptsUpdatedSince(since);
+/** @param {string} since @param {number} [limit] @returns {Promise<Attempt[]>} */
+export async function listAttemptsUpdatedSince(since, limit = 500) {
+	return db.listAttemptsUpdatedSince(since, limit);
 }
 
 /** @param {string} nisn @returns {Promise<Attempt[]>} */

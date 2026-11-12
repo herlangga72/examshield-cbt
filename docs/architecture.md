@@ -15,7 +15,7 @@ Route SvelteKit menerima request HTTP, memanggil modul server yang sesuai, lalu 
 - **Client API**: `src/lib/api/client.js` menjadi jalur bersama untuk request API dari UI. `src/lib/client/csv.js` menangani pembuatan atau ekspor CSV di sisi client.
 - **Batas HTTP server**: `src/lib/server/http.js` berisi pembacaan JSON, respons error, dan guard akses HTTP. `src/lib/server/errors.js` mendefinisikan bentuk error aplikasi.
 - **Domain**: `accounts.js`, `attempts.js`, `store.js`, `violations.js`, `teacher-dashboard.js`, `auth.js`, `request.js`, `lock-code.js`, dan `rate-limit.js` menangani aturan akun, ujian, attempt, pelanggaran, dashboard guru, autentikasi, request, kode kunci layar, dan pembatasan laju.
-- **Database**: `db/index.js` memilih driver. `db/file.js` menyimpan data pada JSON lokal, `db/firestore.js` memakai Firestore, dan `db/seed.js` mengisi data awal.
+- **Database**: `db/index.js` memilih driver. `db/file.js` menyimpan data pada JSON lokal, `db/firestore.js` memakai Firestore, dan `db/seed.js` mengisi data awal. Semua query daftar wajib dibatasi: dashboard memakai sesi aktif plus perubahan 24 jam terakhir, sedangkan halaman pelanggaran memakai log terbaru dengan limit.
 
 ## Aturan dependensi
 

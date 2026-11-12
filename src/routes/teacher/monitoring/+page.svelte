@@ -80,7 +80,7 @@
 
 		try {
 			const delta = !full && lastSince && Date.now() - lastFullSync < 60000;
-			const query = `/api/attempts?status=open&limit=200${
+			const query = `/api/attempts?status=open&limit=500${
 				delta ? `&since=${encodeURIComponent(String(lastSince))}` : ''
 			}`;
 			const payload = await api(query);

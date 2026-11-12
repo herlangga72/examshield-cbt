@@ -203,15 +203,59 @@ export function createFileDatabase(dataDir) {
 			return true;
 		},
 
-		async listLogs() {
-			return state?.logs.map((log) => ({ ...log })) ?? [];
+		/**
+		 * Newest logs only. The violation page and dashboard never need the
+		 * entire audit history in one response.
+		 * @param {number} [limit]
+		 */
+		async listRecentLogs(limit = 500) {
+			return (
+				state?.logs
+					.slice()
+					.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+					.slice(0, Math.max(1, limit))
+					.map((log) => ({ ...log })) ?? []
+			);
 		},
 
-		async listAttempts() {
+		/**
+		 * Logs created at or after an ISO timestamp, newest first.
+		 * @param {string} since
+		 * @param {number} [limit]
+		 */
+		async listLogsSince(since, limit = 1000) {
+			return (
+				state?.logs
+					.filter((log) => String(log.createdAt || '') >= since)
+					.slice()
+					.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+					.slice(0, Math.max(1, limit))
+					.map((log) => ({ ...log })) ?? []
+			);
+		},
+
+		/**
+		 * @param {number} [limit]
+		 */
+		async listAttempts(limit = 500) {
 			return (
 				state?.attempts
 					.slice()
 					.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+					.slice(0, Math.max(1, limit))
+					.map((attempt) => ({ ...attempt })) ?? []
+			);
+		},
+
+		/**
+		 * Active sessions only, without loading finished history.
+		 * @param {number} [limit]
+		 */
+		async listActiveAttempts(limit = 500) {
+			return (
+				state?.attempts
+					.filter((attempt) => attempt.status === 'active')
+					.slice(0, Math.max(1, limit))
 					.map((attempt) => ({ ...attempt })) ?? []
 			);
 		},
@@ -234,13 +278,15 @@ export function createFileDatabase(dataDir) {
 		/**
 		 * Changed attempts since an ISO timestamp, oldest first.
 		 * @param {string} since
+		 * @param {number} [limit]
 		 */
-		async listAttemptsUpdatedSince(since) {
+		async listAttemptsUpdatedSince(since, limit = 500) {
 			return (
 				state?.attempts
 					.filter((attempt) => String(attempt.updatedAt || '') > since)
 					.slice()
 					.sort((a, b) => String(a.updatedAt || '').localeCompare(String(b.updatedAt || '')))
+					.slice(0, Math.max(1, limit))
 					.map((attempt) => ({ ...attempt })) ?? []
 			);
 		},

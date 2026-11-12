@@ -27,7 +27,7 @@
 	const filtered = $derived(
 		data.logs
 			.slice()
-			.reverse()
+			.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
 			.filter((log) => {
 				const kind = log.kind ?? 'violation';
 				const query = search.trim().toLowerCase();
@@ -78,6 +78,11 @@
 			<p class="text-sm text-slate-500">
 				{filtered.length} dari {data.logs.length} catatan ditampilkan.
 			</p>
+			{#if data.truncated}
+				<p class="text-xs text-amber-600 font-medium">
+					Hanya {data.logLimit} catatan terbaru yang dimuat.
+				</p>
+			{/if}
 		</div>
 		<button
 			onclick={exportCsv}

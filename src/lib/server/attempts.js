@@ -4,6 +4,8 @@ import {
 	createAttempt,
 	findAttempt,
 	findAttemptStatus,
+	findAttemptsByNisn,
+	listActiveAttempts,
 	listAttempts,
 	listAttemptsUpdatedSince,
 	mutateAttempt
@@ -14,9 +16,26 @@ import { rotateUnlockCode, verifyUnlockCode } from './lock-code.js';
 
 export { AttemptError };
 
+const TEACHER_ATTEMPT_LIMIT = 500;
+const DASHBOARD_ATTEMPT_LIMIT = 1000;
+const DASHBOARD_WINDOW_MS = 24 * 60 * 60 * 1000;
+const OPEN_WINDOW_MS = 12 * 60 * 60 * 1000;
+
 /** @param {number} now */
 function iso(now) {
 	return new Date(now).toISOString();
+}
+
+/**
+ * Merge result sets by attempt id. Later groups replace earlier copies.
+ * @param {any[]} active
+ * @param {any[]} changed
+ */
+function mergeAttempts(active, changed) {
+	const byId = new Map();
+	for (const attempt of active) byId.set(attempt.id, attempt);
+	for (const attempt of changed) byId.set(attempt.id, attempt);
+	return [...byId.values()];
 }
 
 /**
@@ -121,8 +140,13 @@ export function toTeacherAttempt(attempt, now = Date.now()) {
  * }} input
  */
 export async function startAttempt({ exam, studentName, nisn, clientId, now = Date.now() }) {
-	const attempts = await listAttempts();
-	let existing = attempts.find((attempt) => attempt.nisn === nisn && attempt.status !== 'finished') ?? null;
+	const attempts = await findAttemptsByNisn(nisn);
+	/** @type {import('./store.js').Attempt | null} */
+	let existing =
+		attempts
+			.filter((attempt) => attempt.status !== 'finished')
+			.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))[0] ??
+		null;
 
 	// A stale attempt whose deadline already passed must not block a different
 	// exam, and it must not be resumable for the same exam.
@@ -674,13 +698,38 @@ async function ensureUnlockCode(attempt, now) {
 }
 
 /**
+ * Recent attempts for the full teacher attempt list. Bounded so an old
+ * collection cannot make this endpoint scan the whole history.
+ *
  * @param {number} [now]
+ * @param {number} [limit]
  */
-export async function listTeacherAttempts(now = Date.now()) {
+export async function listTeacherAttempts(now = Date.now(), limit = TEACHER_ATTEMPT_LIMIT) {
 	const attempts = await Promise.all(
-		(await listAttempts()).map((attempt) => ensureUnlockCode(attempt, now))
+		(await listAttempts(limit)).map((attempt) => ensureUnlockCode(attempt, now))
 	);
 	return attempts.map((attempt) => toTeacherAttempt(attempt, now));
+}
+
+/**
+ * Dashboard data: active sessions plus anything changed in the last day.
+ * This intentionally does not backfill unlock codes, because the dashboard
+ * does not display them and GET requests should not write.
+ *
+ * @param {number} [now]
+ * @param {number} [limit]
+ */
+export async function listDashboardTeacherAttempts(
+	now = Date.now(),
+	limit = DASHBOARD_ATTEMPT_LIMIT
+) {
+	const since = new Date(now - DASHBOARD_WINDOW_MS).toISOString();
+	const [active, changed] = await Promise.all([
+		listActiveAttempts(limit),
+		listAttemptsUpdatedSince(since, limit)
+	]);
+
+	return mergeAttempts(active, changed).map((attempt) => toTeacherAttempt(attempt, now));
 }
 
 /**
@@ -689,31 +738,56 @@ export async function listTeacherAttempts(now = Date.now()) {
  *
  * @param {string} since
  * @param {number} [now]
+ * @param {number} [limit]
  */
-export async function listTeacherAttemptsSince(since, now = Date.now()) {
+export async function listTeacherAttemptsSince(
+	since,
+	now = Date.now(),
+	limit = TEACHER_ATTEMPT_LIMIT
+) {
 	const attempts = await Promise.all(
-		(await listAttemptsUpdatedSince(since)).map((attempt) => ensureUnlockCode(attempt, now))
+		(await listAttemptsUpdatedSince(since, limit)).map((attempt) =>
+			ensureUnlockCode(attempt, now)
+		)
 	);
 	return attempts.map((attempt) => toTeacherAttempt(attempt, now));
 }
 
 /**
  * @param {number} [now]
+ * @param {number} [limit]
  */
-export async function listActiveTeacherAttempts(now = Date.now()) {
-	return (await listTeacherAttempts(now)).filter((attempt) => attempt.status === 'active');
+export async function listActiveTeacherAttempts(now = Date.now(), limit = TEACHER_ATTEMPT_LIMIT) {
+	const attempts = await Promise.all(
+		(await listActiveAttempts(limit)).map((attempt) => ensureUnlockCode(attempt, now))
+	);
+	return attempts.map((attempt) => toTeacherAttempt(attempt, now));
 }
 
 /**
  * Active sessions plus expired sessions that a teacher may still extend.
  * @param {number} [now]
+ * @param {number} [limit]
  */
-export async function listOpenTeacherAttempts(now = Date.now()) {
-	const cutoff = now - 12 * 60 * 60 * 1000;
-	return (await listTeacherAttempts(now)).filter((attempt) => {
-		if (attempt.status === 'active') return true;
+export async function listOpenTeacherAttempts(now = Date.now(), limit = TEACHER_ATTEMPT_LIMIT) {
+	const cutoff = now - OPEN_WINDOW_MS;
+	const since = new Date(cutoff).toISOString();
+	const [active, changed] = await Promise.all([
+		listActiveAttempts(limit),
+		listAttemptsUpdatedSince(since, limit)
+	]);
+
+	const recentExpired = changed.filter((attempt) => {
 		if (attempt.status !== 'expired') return false;
 		const endedAt = Date.parse(attempt.endedAt || '') || Number(attempt.deadline) || 0;
 		return endedAt >= cutoff;
 	});
+
+	const attempts = await Promise.all(
+		mergeAttempts(active, recentExpired)
+			.sort((a, b) => Number(a.deadline) - Number(b.deadline))
+			.map((attempt) => ensureUnlockCode(attempt, now))
+	);
+
+	return attempts.map((attempt) => toTeacherAttempt(attempt, now));
 }

@@ -66,9 +66,38 @@ test('file driver fulfills the account, exam, attempt, settings, and persistence
 		assert.equal(attemptStatus?.deadline, attempt.deadline);
 		assert.equal(attemptStatus?.updatedAt, createdAt);
 		assert.equal((await db.findAttemptsByNisn(attempt.nisn)).some((item) => item.id === attempt.id), true);
+		assert.deepEqual(
+			(await db.listActiveAttempts(10)).map((item) => item.id),
+			[attempt.id]
+		);
+		assert.equal((await db.listActiveAttempts(1)).length, 1);
+		assert.equal((await db.listAttempts(1)).length, 1);
 		await db.mutateAttempt(attempt.id, () => ({ status: 'submitted', updatedAt: new Date().toISOString() }));
 		const updatedAttempts = await db.listAttemptsUpdatedSince(createdAt);
 		assert.equal(updatedAttempts.some((item) => item.id === attempt.id && item.status === 'submitted'), true);
+		assert.equal((await db.listAttemptsUpdatedSince(createdAt, 1)).length, 1);
+
+		await db.createLog({
+			timestamp: '2026-11-12 07:00:00',
+			studentName: 'Siswa A',
+			nisn: '111',
+			subject: 'Informatika',
+			violationType: 'Uji',
+			totalViolations: 1,
+			kind: 'violation'
+		});
+		await db.createLog({
+			timestamp: '2026-11-12 07:01:00',
+			studentName: 'Siswa B',
+			nisn: '222',
+			subject: 'Informatika',
+			violationType: 'Uji',
+			totalViolations: 2,
+			kind: 'violation'
+		});
+		assert.equal((await db.listRecentLogs(1)).length, 1);
+		assert.equal((await db.listLogsSince(new Date(0).toISOString(), 1)).length, 1);
+		assert.equal((await db.listLogsSince(new Date(Date.now() + 60_000).toISOString(), 10)).length, 0);
 
 		await db.updateSettings({
 			googleFormUrl: 'https://example.com/form',

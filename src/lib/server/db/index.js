@@ -121,12 +121,24 @@ export async function deleteExam(id) {
 	return (await getDatabase()).deleteExam(id);
 }
 
-export async function listLogs() {
-	return (await getDatabase()).listLogs();
+/** @param {number} [limit] */
+export async function listRecentLogs(limit = 500) {
+	return (await getDatabase()).listRecentLogs(limit);
 }
 
-export async function listAttempts() {
-	return (await getDatabase()).listAttempts();
+/** @param {string} since @param {number} [limit] */
+export async function listLogsSince(since, limit = 1000) {
+	return (await getDatabase()).listLogsSince(since, limit);
+}
+
+/** @param {number} [limit] */
+export async function listAttempts(limit = 500) {
+	return (await getDatabase()).listAttempts(limit);
+}
+
+/** @param {number} [limit] */
+export async function listActiveAttempts(limit = 500) {
+	return (await getDatabase()).listActiveAttempts(limit);
 }
 
 /** @param {string} id */
@@ -139,9 +151,9 @@ export async function findAttemptStatus(id) {
 	return (await getDatabase()).findAttemptStatus(id);
 }
 
-/** @param {string} since @returns {Promise<any[]>} */
-export async function listAttemptsUpdatedSince(since) {
-	return (await getDatabase()).listAttemptsUpdatedSince(since);
+/** @param {string} since @param {number} [limit] @returns {Promise<any[]>} */
+export async function listAttemptsUpdatedSince(since, limit = 500) {
+	return (await getDatabase()).listAttemptsUpdatedSince(since, limit);
 }
 
 /** @param {string} nisn */

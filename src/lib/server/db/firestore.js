@@ -225,16 +225,64 @@ export function createFirestoreDatabase(config) {
 			return true;
 		},
 
-		async listLogs() {
-			const snapshot = await db.collection('logs').orderBy('createdAt', 'asc').get();
+		/**
+		 * @param {number} [limit]
+		 */
+		async listRecentLogs(limit = 500) {
+			const snapshot = await db
+				.collection('logs')
+				.orderBy('createdAt', 'desc')
+				.limit(Math.max(1, limit))
+				.get();
 			return snapshot.docs.map((/** @type {any} */ doc) => ({
 				id: doc.id,
 				...(doc.data() || {})
 			}));
 		},
 
-		async listAttempts() {
-			const snapshot = await db.collection('attempts').orderBy('createdAt', 'desc').get();
+		/**
+		 * @param {string} since
+		 * @param {number} [limit]
+		 */
+		async listLogsSince(since, limit = 1000) {
+			const snapshot = await db
+				.collection('logs')
+				.where('createdAt', '>=', since)
+				.orderBy('createdAt', 'desc')
+				.limit(Math.max(1, limit))
+				.get();
+			return snapshot.docs.map((/** @type {any} */ doc) => ({
+				id: doc.id,
+				...(doc.data() || {})
+			}));
+		},
+
+		/**
+		 * @param {number} [limit]
+		 */
+		async listAttempts(limit = 500) {
+			const snapshot = await db
+				.collection('attempts')
+				.orderBy('createdAt', 'desc')
+				.limit(Math.max(1, limit))
+				.get();
+			return snapshot.docs.map((/** @type {any} */ doc) => ({
+				id: doc.id,
+				...(doc.data() || {})
+			}));
+		},
+
+		/**
+		 * Active sessions only. Deliberately no orderBy, so this needs no
+		 * composite Firestore index and stays cheap during live monitoring.
+		 * @param {number} [limit]
+		 */
+		async listActiveAttempts(limit = 500) {
+			const snapshot = await db
+				.collection('attempts')
+				.where('status', '==', 'active')
+				.limit(Math.max(1, limit))
+				.get();
 			return snapshot.docs.map((/** @type {any} */ doc) => ({
 				id: doc.id,
 				...(doc.data() || {})
@@ -266,13 +314,14 @@ export function createFirestoreDatabase(config) {
 		/**
 		 * Changed attempts since an ISO timestamp, oldest first.
 		 * @param {string} since
+		 * @param {number} [limit]
 		 */
-		async listAttemptsUpdatedSince(since) {
+		async listAttemptsUpdatedSince(since, limit = 500) {
 			const snapshot = await db
 				.collection('attempts')
 				.where('updatedAt', '>', since)
 				.orderBy('updatedAt', 'asc')
-				.limit(500)
+				.limit(Math.max(1, limit))
 				.get();
 			return snapshot.docs.map((/** @type {any} */ doc) => ({
 				id: doc.id,

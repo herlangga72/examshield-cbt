@@ -27,9 +27,12 @@ export async function GET({ locals, url }) {
 	let attempts;
 	if (delta) {
 		// Deltas include finished attempts so the client can remove them.
-		attempts = await listTeacherAttemptsSince(new Date(sinceMs).toISOString());
+		attempts = await listTeacherAttemptsSince(new Date(sinceMs).toISOString(), Date.now(), limit);
 	} else {
-		attempts = status === 'open' ? await listOpenTeacherAttempts() : await listTeacherAttempts();
+		attempts =
+			status === 'open'
+				? await listOpenTeacherAttempts(Date.now(), limit)
+				: await listTeacherAttempts(Date.now(), limit);
 	}
 
 	if (status && status !== 'open') {
