@@ -1,6 +1,7 @@
 <script>
 	import { goto } from '$app/navigation';
 	import { api } from '#lib/teacher-api.js';
+	import AuthLayout from '#lib/components/AuthLayout.svelte';
 	import LoginPanel from '#lib/components/LoginPanel.svelte';
 
 	let { data } = $props();
@@ -35,21 +36,12 @@
 	<title>Masuk Guru - ExamShield</title>
 </svelte:head>
 
-<div class="min-h-[100dvh] bg-slate-100 flex items-center justify-center p-4">
-	<div class="w-full max-w-md">
-		<div class="text-center mb-5">
-			<a href="/" class="inline-flex items-center gap-2 text-indigo-900 font-bold text-xl">
-				<i class="fas fa-shield-halved text-emerald-500"></i>
-				ExamShield
-			</a>
-			<p class="text-sm text-slate-500 mt-1">Ruang kerja guru dan pengawas</p>
-		</div>
-
-		<LoginPanel
-			title="Masuk Mode Guru"
-			subtitle="Gunakan akun guru atau superadmin untuk mengelola ujian dan memantau siswa."
-			icon="fa-user-tie"
-		>
+<AuthLayout activeRole="teacher" subtitle="Ruang kerja guru dan pengawas">
+	<LoginPanel
+		title="Masuk Mode Guru"
+		subtitle="Gunakan akun guru atau superadmin untuk mengelola ujian dan memantau siswa."
+		icon="fa-user-tie"
+	>
 			<form onsubmit={submit} class="space-y-4">
 				<div>
 					<label for="teacherUser" class="block text-xs font-semibold text-slate-600 uppercase mb-1"
@@ -97,14 +89,5 @@
 				</button>
 			</form>
 
-			{#snippet footer()}
-				<a
-					href="/"
-					class="min-h-11 flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-indigo-700"
-				>
-					<i class="fas fa-arrow-left"></i> Kembali ke portal siswa
-				</a>
-			{/snippet}
-		</LoginPanel>
-	</div>
-</div>
+	</LoginPanel>
+</AuthLayout>

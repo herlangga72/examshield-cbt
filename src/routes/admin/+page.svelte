@@ -1,6 +1,6 @@
 <script>
 	import Modal from '#lib/components/Modal.svelte';
-	import LoginPanel from '#lib/components/LoginPanel.svelte';
+	import AdminLogin from './AdminLogin.svelte';
 
 	let { data } = $props();
 
@@ -9,11 +9,6 @@
 	let accounts = $state(data.accounts ?? []);
 	// svelte-ignore state_referenced_locally
 	let googleFormUrl = $state(data.settings?.googleFormUrl ?? '');
-
-	let loginUsername = $state('');
-	let loginPassword = $state('');
-	let loginError = $state('');
-	let loginLoading = $state(false);
 
 	let urlSaving = $state(false);
 	let urlError = $state('');
@@ -58,25 +53,6 @@
 	function clearMessages() {
 		pageError = '';
 		pageNotice = '';
-	}
-
-	/** @param {SubmitEvent} event */
-	async function login(event) {
-		event.preventDefault();
-		loginLoading = true;
-		loginError = '';
-		try {
-			await api('/api/login', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ username: loginUsername, password: loginPassword })
-			});
-			window.location.reload();
-		} catch (error) {
-			loginError = error instanceof Error ? error.message : 'Login gagal.';
-		} finally {
-			loginLoading = false;
-		}
 	}
 
 	async function logoutCurrent() {
@@ -237,8 +213,10 @@
 	<title>Superadmin - ExamShield CBT</title>
 </svelte:head>
 
-<div class="min-h-screen bg-slate-100 text-slate-800 font-sans">
-	{#if data.database}
+{#if !data.database}
+	<AdminLogin user={data.user} />
+{:else}
+	<div class="min-h-screen bg-slate-100 text-slate-800 font-sans">
 		<header class="bg-indigo-950 text-white shadow-md py-3 px-6 flex justify-between items-center">
 			<div class="flex items-center space-x-3">
 				<i class="fas fa-user-shield text-emerald-400 text-2xl"></i>
@@ -261,97 +239,8 @@
 				</a>
 			</div>
 		</header>
-	{/if}
 
-	<main
-		class="w-full {data.database
-			? 'max-w-6xl mx-auto p-4 md:p-6 space-y-6'
-			: 'min-h-[100dvh] flex items-center justify-center p-4'}"
-	>
-		{#if !data.database}
-			<div class="w-full max-w-md">
-				<div class="text-center mb-5">
-					<a href="/" class="inline-flex items-center gap-2 text-indigo-900 font-bold text-xl">
-						<i class="fas fa-shield-halved text-emerald-500"></i>
-						ExamShield
-					</a>
-					<p class="text-sm text-slate-500 mt-1">Ruang kerja superadmin</p>
-				</div>
-
-				<LoginPanel
-					title="Login Superadmin"
-					subtitle="Panel ini hanya dapat diakses oleh akun dengan role superadmin."
-					icon="fa-user-shield"
-				>
-				{#if data.user && data.user.role !== 'superadmin'}
-					<div
-						class="bg-amber-50 border border-amber-200 text-amber-900 rounded-lg p-3 text-xs mb-4"
-					>
-						Anda sedang masuk sebagai <strong>{data.user.username}</strong> ({data.user.role}).
-						Silakan logout lalu masuk dengan akun superadmin.
-					</div>
-					<button
-						onclick={logoutCurrent}
-						disabled={logoutLoading}
-						class="w-full mb-4 bg-slate-200 hover:bg-slate-300 text-slate-700 font-semibold py-2 rounded-lg text-xs disabled:opacity-60"
-					>
-						{logoutLoading ? 'Keluar...' : 'Logout Akun Saat Ini'}
-					</button>
-				{/if}
-
-				<form onsubmit={login} class="space-y-4">
-					<div>
-						<label for="adminUser" class="block text-xs font-semibold text-slate-600 uppercase mb-1"
-							>Username</label
-						>
-						<input
-							id="adminUser"
-							type="text"
-							bind:value={loginUsername}
-							required
-							autocomplete="username"
-							class="w-full px-4 py-2.5 rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 outline-none text-base sm:text-sm"
-						/>
-					</div>
-					<div>
-						<label for="adminPass" class="block text-xs font-semibold text-slate-600 uppercase mb-1"
-							>Password</label
-						>
-						<input
-							id="adminPass"
-							type="password"
-							bind:value={loginPassword}
-							required
-							autocomplete="current-password"
-							class="w-full px-4 py-2.5 rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 outline-none text-base sm:text-sm"
-						/>
-					</div>
-					<div class="min-h-5" aria-live="polite">
-						{#if loginError}
-							<p class="text-xs text-rose-600 font-medium">{loginError}</p>
-						{/if}
-					</div>
-					<button
-						type="submit"
-						disabled={loginLoading}
-						class="w-full min-h-11 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-3 rounded-lg text-sm shadow disabled:opacity-60 flex items-center justify-center gap-2"
-					>
-						{#if loginLoading}<i class="fas fa-circle-notch fa-spin"></i>{/if}
-						{loginLoading ? 'Memeriksa...' : 'Masuk Dashboard'}
-					</button>
-					</form>
-
-					{#snippet footer()}
-						<a
-							href="/"
-							class="min-h-11 flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-indigo-700"
-						>
-							<i class="fas fa-arrow-left"></i> Kembali ke portal siswa
-						</a>
-					{/snippet}
-				</LoginPanel>
-			</div>
-		{:else}
+		<main class="max-w-6xl mx-auto w-full p-4 md:p-6 space-y-6">
 			{#if pageError}
 				<div class="bg-rose-50 border border-rose-200 text-rose-700 rounded-lg p-3 text-sm">
 					{pageError}
@@ -599,9 +488,9 @@
 					{logoutLoading ? 'Keluar...' : 'Logout'}
 				</button>
 			</div>
-		{/if}
 	</main>
 </div>
+{/if}
 
 <Modal
 	open={resetTarget !== null}
