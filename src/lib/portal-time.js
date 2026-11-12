@@ -46,10 +46,8 @@ export function dateTimeInPortal(date, time) {
 	if (month < 1 || month > 12 || day < 1 || day > 31) return NaN;
 	if (hour > 23 || minute > 59) return NaN;
 
-	const utc = Date.UTC(year, month - 1, day, hour - PORTAL_OFFSET_HOURS, minute, 0, 0);
-	const check = new Date(utc);
-
-	// Reject impossible dates such as 2026-02-31.
+	// Reject impossible dates such as 2026-02-31 before applying the UTC offset.
+	const check = new Date(Date.UTC(year, month - 1, day));
 	if (
 		check.getUTCFullYear() !== year ||
 		check.getUTCMonth() !== month - 1 ||
@@ -58,5 +56,14 @@ export function dateTimeInPortal(date, time) {
 		return NaN;
 	}
 
-	return utc;
+	return Date.UTC(year, month - 1, day, hour - PORTAL_OFFSET_HOURS, minute, 0, 0);
+}
+
+/**
+ * ISO timestamp for 00:00 WIB on the portal day containing `now`.
+ * @param {Date | number} [now]
+ * @returns {string}
+ */
+export function startOfPortalDayISO(now = new Date()) {
+	return new Date(dateTimeInPortal(todayISO(now), '00:00')).toISOString();
 }
