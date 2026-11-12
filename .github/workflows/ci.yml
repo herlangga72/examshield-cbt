@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+      - run: bun test
+      - run: node --test tests/
+
+  binary:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+      - run: bun run build:binary
+      - name: Smoke test the binary
+        run: |
+          ./examshield &
+          pid=$!
+          trap "kill $pid" EXIT
+          for i in $(seq 1 20); do
+            if curl --fail http://127.0.0.1:3000/; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+        env:
+          PORT: 3000
+          DATA_DRIVER: file
+          SESSION_SECRET: ci-secret-ci-secret-ci-secret
+          DATA_DIR: /tmp/examshield-ci
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+      - run: bunx playwright install --with-deps chromium
+      - run: bun run test:e2e
