@@ -5,7 +5,8 @@ import { errorResponse, readJson, requireSuperadmin } from '#lib/server/http.js'
 /** @type {import('./$types').RequestHandler} */
 export async function PATCH({ params, request, locals }) {
 	const denied = requireSuperadmin(locals);
-	if (denied || !locals.user) return denied || json({ message: 'Akses superadmin diperlukan.' }, { status: 403 });
+	if (denied) return denied;
+	if (!locals.user) return json({ message: 'Akses superadmin diperlukan.' }, { status: 403 });
 
 	/** @type {Record<string, unknown>} */
 	const body = await readJson(request);
@@ -34,7 +35,8 @@ export async function PATCH({ params, request, locals }) {
 /** @type {import('./$types').RequestHandler} */
 export async function DELETE({ params, locals }) {
 	const denied = requireSuperadmin(locals);
-	if (denied || !locals.user) return denied || json({ message: 'Akses superadmin diperlukan.' }, { status: 403 });
+	if (denied) return denied;
+	if (!locals.user) return json({ message: 'Akses superadmin diperlukan.' }, { status: 403 });
 
 	try {
 		await deleteAccount(params.id, locals.user.id);

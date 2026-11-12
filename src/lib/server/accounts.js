@@ -109,8 +109,8 @@ export async function updateAccount(id, patch, actorId) {
 		if (username !== existing.username) {
 			const duplicate = await db.findAccountByUsername(username);
 			if (duplicate && duplicate.id !== id) {
-					throw new AppError('Username sudah dipakai.', { status: 409, code: 'username-taken' });
-				}
+				throw new AppError('Username sudah dipakai.', { status: 409, code: 'username-taken' });
+			}
 			changes.username = username;
 		}
 	}
@@ -130,8 +130,8 @@ export async function updateAccount(id, patch, actorId) {
 	let nextActive = existing.active;
 	if (patch.active !== undefined) {
 		if (typeof patch.active !== 'boolean') {
-				throw new AppError('Status aktif tidak valid.', { code: 'account-invalid' });
-			}
+			throw new AppError('Status aktif tidak valid.', { code: 'account-invalid' });
+		}
 		nextActive = patch.active;
 		changes.active = nextActive;
 	}

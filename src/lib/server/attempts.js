@@ -9,9 +9,10 @@ import {
 	mutateAttempt
 } from './store.js';
 import { recordAttemptLog } from './violations.js';
-
 import { AttemptError } from './errors.js';
+
 export { AttemptError };
+
 /** @param {number} now */
 function iso(now) {
 	return new Date(now).toISOString();

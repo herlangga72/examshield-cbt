@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { recordViolation } from '#lib/server/attempts.js';
+import { AppError } from '#lib/server/errors.js';
 import { errorResponse, readJson } from '#lib/server/http.js';
 import { consume, rateKey } from '#lib/server/rate-limit.js';
 import { clientAddress, rateLimitResponse } from '#lib/server/request.js';
@@ -34,6 +35,12 @@ export async function POST(event) {
 			shouldLock: result.shouldLock
 		});
 	} catch (error) {
+		if (error instanceof AppError && error.code === 'expired') {
+			return json(
+				{ message: error.message, code: error.code, expired: true },
+				{ status: error.status }
+			);
+		}
 		return errorResponse(error);
 	}
 }
