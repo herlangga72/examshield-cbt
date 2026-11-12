@@ -1,13 +1,13 @@
 <script>
 	import '../app.css';
-	import favicon from '#lib/assets/favicon.svg';
 
 	/** @type {{children: import('svelte').Snippet}} */
 	let { children } = $props();
 </script>
 
 <svelte:head>
-	<link rel="icon" href={favicon} />
+	<link rel="icon" type="image/png" href="/favicon.png" />
+	<link rel="apple-touch-icon" href="/favicon.png" />
 </svelte:head>
 
 {@render children()}

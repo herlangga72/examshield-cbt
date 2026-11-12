@@ -1,5 +1,6 @@
 <script>
 	import { goto, invalidateAll } from '$app/navigation';
+	import BrandLogo from '#lib/components/BrandLogo.svelte';
 
 	let { data, children } = $props();
 
@@ -40,7 +41,7 @@
 				class="max-w-7xl mx-auto w-full px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2"
 			>
 				<a href="/teacher" class="flex items-center gap-2 min-w-0">
-					<i class="fas fa-shield-halved text-emerald-400 text-xl sm:text-2xl"></i>
+					<BrandLogo size="md" />
 					<div class="min-w-0">
 						<p class="font-bold text-base sm:text-lg leading-tight truncate">ExamShield Teacher</p>
 						<p class="text-[11px] sm:text-xs text-indigo-200 truncate">Ruang kerja pengawas</p>

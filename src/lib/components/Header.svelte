@@ -1,4 +1,6 @@
 <script>
+	import BrandLogo from './BrandLogo.svelte';
+
 	/**
 	 * @type {{
 	 *   student: { name: string, nisn: string }
@@ -11,7 +13,7 @@
 	class="bg-indigo-900 text-white shadow-md py-2.5 px-3 sm:py-3 sm:px-6 flex justify-between items-center gap-2 z-20"
 >
 	<div class="flex items-center gap-2 sm:gap-3 min-w-0">
-		<i class="fas fa-shield-halved text-emerald-400 text-xl sm:text-2xl shrink-0"></i>
+		<BrandLogo size="md" />
 		<div class="min-w-0">
 			<h1 class="font-bold text-base sm:text-lg leading-tight truncate">ExamShield CBT</h1>
 			<p class="text-[11px] sm:text-xs text-indigo-200 truncate">

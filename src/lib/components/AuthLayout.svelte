@@ -1,4 +1,6 @@
 <script>
+	import BrandLogo from './BrandLogo.svelte';
+
 	/**
 	 * Shared shell for every login screen. Keeping the brand, role switch, and
 	 * page frame here means student, teacher, and admin logins cannot drift.
@@ -21,9 +23,12 @@
 <div class="min-h-[100dvh] bg-slate-100 text-slate-800 flex items-center justify-center p-4 py-6">
 	<div class="w-full max-w-md">
 		<div class="text-center mb-4">
-			<a href="/" class="inline-flex items-center gap-2 text-indigo-900 font-bold text-xl">
-				<i class="fas fa-shield-halved text-emerald-500"></i>
-				ExamShield
+			<a href="/" class="inline-flex items-center gap-2.5 text-left">
+				<BrandLogo size="lg" />
+				<span>
+					<span class="block text-indigo-900 font-bold text-lg leading-tight">ExamShield CBT</span>
+					<span class="block text-[11px] text-slate-500">SMK Harapan Kartasura</span>
+				</span>
 			</a>
 			<p class="text-sm text-slate-500 mt-1">{subtitle}</p>
 		</div>

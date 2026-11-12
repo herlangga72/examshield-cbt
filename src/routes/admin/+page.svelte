@@ -1,5 +1,6 @@
 <script>
 	import Modal from '#lib/components/Modal.svelte';
+	import BrandLogo from '#lib/components/BrandLogo.svelte';
 	import AdminLogin from './AdminLogin.svelte';
 	import { api } from '#lib/api/client.js';
 
@@ -207,7 +208,7 @@
 	<div class="min-h-screen bg-slate-100 text-slate-800 font-sans">
 		<header class="bg-indigo-950 text-white shadow-md py-3 px-6 flex justify-between items-center">
 			<div class="flex items-center space-x-3">
-				<i class="fas fa-user-shield text-emerald-400 text-2xl"></i>
+				<BrandLogo size="md" />
 				<div>
 					<h1 class="font-bold text-lg leading-tight">ExamShield Superadmin</h1>
 					<p class="text-xs text-indigo-200">Manajemen akun guru dan konfigurasi portal</p>
