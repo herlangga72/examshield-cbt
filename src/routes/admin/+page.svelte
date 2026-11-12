@@ -238,37 +238,51 @@
 </svelte:head>
 
 <div class="min-h-screen bg-slate-100 text-slate-800 font-sans">
-	<header class="bg-indigo-950 text-white shadow-md py-3 px-6 flex justify-between items-center">
-		<div class="flex items-center space-x-3">
-			<i class="fas fa-user-shield text-emerald-400 text-2xl"></i>
-			<div>
-				<h1 class="font-bold text-lg leading-tight">ExamShield Superadmin</h1>
-				<p class="text-xs text-indigo-200">Manajemen akun guru dan konfigurasi portal</p>
+	{#if data.database}
+		<header class="bg-indigo-950 text-white shadow-md py-3 px-6 flex justify-between items-center">
+			<div class="flex items-center space-x-3">
+				<i class="fas fa-user-shield text-emerald-400 text-2xl"></i>
+				<div>
+					<h1 class="font-bold text-lg leading-tight">ExamShield Superadmin</h1>
+					<p class="text-xs text-indigo-200">Manajemen akun guru dan konfigurasi portal</p>
+				</div>
 			</div>
-		</div>
-		<div class="flex items-center gap-3">
-			{#if data.user}
-				<span class="hidden sm:inline text-xs text-indigo-200">
-					<i class="fas fa-user me-1"></i>{data.user.username}
-				</span>
-			{/if}
-			<a
-				href="/"
-				class="text-xs bg-indigo-800 hover:bg-indigo-700 px-3 py-1.5 rounded-lg border border-indigo-700"
-			>
-				<i class="fas fa-arrow-left me-1"></i> Portal
-			</a>
-		</div>
-	</header>
+			<div class="flex items-center gap-3">
+				{#if data.user}
+					<span class="hidden sm:inline text-xs text-indigo-200">
+						<i class="fas fa-user me-1"></i>{data.user.username}
+					</span>
+				{/if}
+				<a
+					href="/"
+					class="text-xs bg-indigo-800 hover:bg-indigo-700 px-3 py-1.5 rounded-lg border border-indigo-700"
+				>
+					<i class="fas fa-arrow-left me-1"></i> Portal
+				</a>
+			</div>
+		</header>
+	{/if}
 
-	<main class="max-w-6xl mx-auto w-full p-4 md:p-6 space-y-6">
+	<main
+		class="w-full {data.database
+			? 'max-w-6xl mx-auto p-4 md:p-6 space-y-6'
+			: 'min-h-[100dvh] flex items-center justify-center p-4'}"
+	>
 		{#if !data.database}
-			<LoginPanel
-				title="Login Superadmin"
-				subtitle="Panel ini hanya dapat diakses oleh akun dengan role superadmin."
-				icon="fa-user-shield"
-				extraClass="mt-10"
-			>
+			<div class="w-full max-w-md">
+				<div class="text-center mb-5">
+					<a href="/" class="inline-flex items-center gap-2 text-indigo-900 font-bold text-xl">
+						<i class="fas fa-shield-halved text-emerald-500"></i>
+						ExamShield
+					</a>
+					<p class="text-sm text-slate-500 mt-1">Ruang kerja superadmin</p>
+				</div>
+
+				<LoginPanel
+					title="Login Superadmin"
+					subtitle="Panel ini hanya dapat diakses oleh akun dengan role superadmin."
+					icon="fa-user-shield"
+				>
 				{#if data.user && data.user.role !== 'superadmin'}
 					<div
 						class="bg-amber-50 border border-amber-200 text-amber-900 rounded-lg p-3 text-xs mb-4"
@@ -325,8 +339,18 @@
 						{#if loginLoading}<i class="fas fa-circle-notch fa-spin"></i>{/if}
 						{loginLoading ? 'Memeriksa...' : 'Masuk Dashboard'}
 					</button>
-				</form>
-			</LoginPanel>
+					</form>
+
+					{#snippet footer()}
+						<a
+							href="/"
+							class="min-h-11 flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-indigo-700"
+						>
+							<i class="fas fa-arrow-left"></i> Kembali ke portal siswa
+						</a>
+					{/snippet}
+				</LoginPanel>
+			</div>
 		{:else}
 			{#if pageError}
 				<div class="bg-rose-50 border border-rose-200 text-rose-700 rounded-lg p-3 text-sm">
