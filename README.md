@@ -88,7 +88,7 @@ bun test
 bun run test:e2e
 ```
 
-Untuk coverage runtime Node, jalankan `node --test tests/`.
+Untuk coverage runtime Node, jalankan `node --test tests/*.test.js`.
 
 ## Akun awal
 

@@ -16,7 +16,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run check
       - run: bun test
-      - run: node --test tests/
+      - run: node --test tests/*.test.js
 
   docker:
     runs-on: ubuntu-latest
