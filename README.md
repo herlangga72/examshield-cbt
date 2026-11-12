@@ -44,7 +44,7 @@ Buka `http://localhost:5173`.
 - Ruang kerja guru: `http://localhost:5173/teacher`
 - Dashboard superadmin: `http://localhost:5173/admin`
 
-Build produksi:
+Build produksi dengan Node:
 
 ```bash
 npm run build
@@ -52,6 +52,16 @@ npm start
 ```
 
 `npm start` menjalankan `node --env-file-if-exists=.env build`.
+
+Build satu binary Bun:
+
+```bash
+bun install --frozen-lockfile
+bun run build:binary
+./examshield
+```
+
+Binary `examshield` sudah memuat server SvelteKit dan seluruh aset client. Di production, password memakai `Bun.password` (Argon2id). Node tetap memakai paket `argon2` untuk development dan test.
 
 ## Akun awal
 
@@ -305,7 +315,7 @@ mengubah `cloudbuild.yaml`, jalankan:
 ```
 firebase.json                  konfigurasi emulator Firestore + Hosting rewrite
 firestore.rules                tolak akses langsung dari client
-Dockerfile                     image produksi untuk Cloud Run
+Dockerfile                     image produksi Bun + binary tunggal untuk Cloud Run
 cloudbuild.yaml                pipeline Cloud Build dari GitHub
 scripts/deploy-production.sh   build + deploy Cloud Run, rules, dan Hosting
 src/

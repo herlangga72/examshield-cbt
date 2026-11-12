@@ -1,25 +1,32 @@
-FROM node:22-bookworm-slim AS build
+FROM oven/bun:1.4.2-debian AS build
 
 WORKDIR /app
+
 RUN apt-get update \
 	&& apt-get install -y --no-install-recommends python3 make g++ ca-certificates \
 	&& rm -rf /var/lib/apt/lists/*
 
-COPY package.json package-lock.json ./
-RUN npm ci
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
 
 COPY . .
-RUN npm run build && npm prune --omit=dev
+RUN bun run build:binary
+RUN mkdir -p /app/runtime-tmp && touch /app/runtime-tmp/.keep
 
-FROM node:22-bookworm-slim AS runtime
+FROM gcr.io/distroless/cc-debian12:nonroot AS runtime
 
 WORKDIR /app
+
 ENV NODE_ENV=production
 ENV PORT=8080
+ENV HOST=0.0.0.0
+ENV DATA_DIR=/tmp/data
 
-COPY package.json package-lock.json ./
-COPY --from=build /app/node_modules ./node_modules
-COPY --from=build /app/build ./build
+COPY --from=build --chown=nonroot:nonroot /app/examshield /app/examshield
+COPY --from=build --chown=nonroot:nonroot /app/runtime-tmp/ /tmp/
+
+USER nonroot:nonroot
 
 EXPOSE 8080
-CMD ["node", "build"]
+
+ENTRYPOINT ["./examshield"]
