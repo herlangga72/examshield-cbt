@@ -1,14 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import {
-	DEFAULT_EXAM_PIN,
-	GOOGLE_FORM_URL,
-	GOOGLE_SHEETS_WEBHOOK_URL,
-	SUPERADMIN_PASSWORD,
-	SUPERADMIN_USERNAME,
-	TEACHER_PASSWORD,
-	TEACHER_USERNAME
-} from '$app/env/private';
 import { hashPassword } from '../password.js';
+
+const DEFAULT_EXAM_PIN = process.env.DEFAULT_EXAM_PIN || '1234';
+const GOOGLE_FORM_URL = process.env.GOOGLE_FORM_URL || '';
+const GOOGLE_SHEETS_WEBHOOK_URL = process.env.GOOGLE_SHEETS_WEBHOOK_URL || '';
+const SUPERADMIN_PASSWORD = process.env.SUPERADMIN_PASSWORD || 'SuperAdmin123';
+const SUPERADMIN_USERNAME = process.env.SUPERADMIN_USERNAME || 'superadmin';
+const TEACHER_PASSWORD = process.env.TEACHER_PASSWORD || 'Guru123';
+const TEACHER_USERNAME = process.env.TEACHER_USERNAME || 'guru';
 
 /** @typedef {{ id:string, username:string, passwordHash:string, role:'teacher'|'superadmin', active:boolean, createdAt:string, updatedAt:string }} Account */
 /** @typedef {{ id:string, subject:string, date:string, startTime:string, endTime:string, duration:number, pin:string, url:string, usesGlobalUrl:boolean }} Exam */
