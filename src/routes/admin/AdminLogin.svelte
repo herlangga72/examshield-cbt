@@ -1,6 +1,7 @@
 <script>
 	import AuthLayout from '#lib/components/AuthLayout.svelte';
 	import LoginPanel from '#lib/components/LoginPanel.svelte';
+	import { api } from '#lib/api/client.js';
 
 	/** @type {{ user: { id:string, username:string, role:string } | null }} */
 	let { user } = $props();
@@ -10,19 +11,6 @@
 	let error = $state('');
 	let loading = $state(false);
 	let logoutLoading = $state(false);
-
-	/**
-	 * @param {string} url
-	 * @param {RequestInit} [options]
-	 */
-	async function api(url, options = {}) {
-		const response = await fetch(url, options);
-		const payload = await response.json().catch(() => ({}));
-		if (!response.ok) {
-			throw new Error(payload.message || 'Terjadi kesalahan pada server.');
-		}
-		return payload;
-	}
 
 	/** @param {SubmitEvent} event */
 	async function login(event) {

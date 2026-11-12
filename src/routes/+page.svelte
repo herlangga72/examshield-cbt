@@ -13,6 +13,7 @@
 	import { formatDuration, secondsRemaining } from '#lib/exam-timer.js';
 	import { EXAM_POLICY } from '#lib/exam-policy.js';
 	import { nextPollDelay, POLLING_POLICY } from '#lib/polling.js';
+	import { ApiError, api } from '#lib/api/client.js';
 	import {
 		SESSION_PHASE,
 		canTransition,
@@ -99,25 +100,6 @@
 	let timerDisplay = $derived(
 		isExamActive && secondsLeft <= 0 ? 'WAKTU HABIS' : formatDuration(secondsLeft)
 	);
-
-	/**
-	 * Small fetch helper that throws the server's Indonesian error message.
-	 * @param {string} url
-	 * @param {RequestInit} [options]
-	 */
-	async function api(url, options = {}) {
-		const response = await fetch(url, options);
-		const payload = await response.json().catch(() => ({}));
-		if (!response.ok) {
-			const error = new Error(payload.message || 'Terjadi kesalahan pada server.');
-			// @ts-ignore custom status for callers
-			error.status = response.status;
-			// @ts-ignore custom code for callers
-			error.code = payload.code;
-			throw error;
-		}
-		return payload;
-	}
 
 	/**
 	 * Stable per-device id. It prevents a second device from taking over an
@@ -397,8 +379,8 @@
 		} catch (error) {
 			if (!isExamActive || attemptId !== checkedId) return;
 
-			const status = error instanceof Error ? /** @type {any} */ (error).status : 0;
-			const code = error instanceof Error ? /** @type {any} */ (error).code : '';
+			const status = error instanceof ApiError ? error.status : 0;
+			const code = error instanceof ApiError ? error.code : '';
 			let terminal = false;
 
 			if (status === 409 && code === 'expired') {
@@ -710,7 +692,7 @@
 			}
 		} catch (error) {
 			clearStoredAttempt();
-			if (error instanceof Error && /** @type {any} */ (error).code === 'expired') {
+			if (error instanceof ApiError && error.code === 'expired') {
 				showNotice('Waktu ujian sudah habis. Sesi tidak dapat dilanjutkan.', 'danger');
 			}
 			console.warn('[examshield] Sesi lama tidak dapat dilanjutkan:', error);

@@ -1,6 +1,7 @@
 <script>
 	import Modal from '#lib/components/Modal.svelte';
 	import AdminLogin from './AdminLogin.svelte';
+	import { api } from '#lib/api/client.js';
 
 	let { data } = $props();
 
@@ -36,19 +37,6 @@
 	let superadminCount = $derived(
 		accounts.filter((account) => account.role === 'superadmin' && account.active).length
 	);
-
-	/**
-	 * @param {string} url
-	 * @param {RequestInit} [options]
-	 */
-	async function api(url, options = {}) {
-		const response = await fetch(url, options);
-		const payload = await response.json().catch(() => ({}));
-		if (!response.ok) {
-			throw new Error(payload.message || 'Terjadi kesalahan pada server.');
-		}
-		return payload;
-	}
 
 	function clearMessages() {
 		pageError = '';
