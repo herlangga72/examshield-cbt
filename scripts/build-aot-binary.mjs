@@ -40,7 +40,7 @@ const TRIM_REMOVE = [
 	'url-pattern',
 	'brotli',
 	'udp',
-	'http2',
+	// Keep node:http2: @grpc/grpc-js uses it for Firestore transport.
 	'http3',
 	'websocket',
 	'terminal',
