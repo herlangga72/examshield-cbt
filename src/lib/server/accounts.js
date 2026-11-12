@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import * as db from './db/index.js';
 import { hashPassword } from './password.js';
+import { AppError } from './errors.js';
 
 const USERNAME_PATTERN = /^[a-z0-9][a-z0-9._-]{2,31}$/;
 const ROLES = new Set(['teacher', 'superadmin']);
@@ -13,8 +14,9 @@ export function normaliseUsername(username) {
 /** @param {string} username */
 export function validateUsername(username) {
 	if (!USERNAME_PATTERN.test(username)) {
-		throw new Error(
-			'Username harus 3-32 karakter, hanya huruf kecil, angka, titik, garis bawah, atau strip.'
+		throw new AppError(
+			'Username harus 3-32 karakter, hanya huruf kecil, angka, titik, garis bawah, atau strip.',
+			{ code: 'account-invalid' }
 		);
 	}
 }
@@ -22,10 +24,10 @@ export function validateUsername(username) {
 /** @param {string} password */
 export function validatePassword(password) {
 	if (typeof password !== 'string' || password.length < 8) {
-		throw new Error('Password minimal 8 karakter.');
+		throw new AppError('Password minimal 8 karakter.', { code: 'account-invalid' });
 	}
 	if (password.length > 200) {
-		throw new Error('Password maksimal 200 karakter.');
+		throw new AppError('Password maksimal 200 karakter.', { code: 'account-invalid' });
 	}
 }
 
@@ -67,7 +69,7 @@ export async function createAccount(input) {
 	const role = input.role && ROLES.has(input.role) ? input.role : 'teacher';
 
 	const existing = await db.findAccountByUsername(username);
-	if (existing) throw new Error('Username sudah dipakai.');
+	if (existing) throw new AppError('Username sudah dipakai.', { status: 409, code: 'username-taken' });
 
 	const now = new Date().toISOString();
 	const account = {
@@ -96,7 +98,7 @@ export async function createAccount(input) {
  */
 export async function updateAccount(id, patch, actorId) {
 	const existing = await db.findAccountById(id);
-	if (!existing) throw new Error('Akun tidak ditemukan.');
+	if (!existing) throw new AppError('Akun tidak ditemukan.', { status: 404, code: 'account-not-found' });
 
 	/** @type {Record<string, any>} */
 	const changes = {};
@@ -106,7 +108,9 @@ export async function updateAccount(id, patch, actorId) {
 		validateUsername(username);
 		if (username !== existing.username) {
 			const duplicate = await db.findAccountByUsername(username);
-			if (duplicate && duplicate.id !== id) throw new Error('Username sudah dipakai.');
+			if (duplicate && duplicate.id !== id) {
+					throw new AppError('Username sudah dipakai.', { status: 409, code: 'username-taken' });
+				}
 			changes.username = username;
 		}
 	}
@@ -118,14 +122,16 @@ export async function updateAccount(id, patch, actorId) {
 
 	let nextRole = existing.role;
 	if (patch.role !== undefined) {
-		if (!ROLES.has(patch.role)) throw new Error('Role tidak valid.');
+		if (!ROLES.has(patch.role)) throw new AppError('Role tidak valid.', { code: 'account-invalid' });
 		nextRole = patch.role;
 		changes.role = nextRole;
 	}
 
 	let nextActive = existing.active;
 	if (patch.active !== undefined) {
-		if (typeof patch.active !== 'boolean') throw new Error('Status aktif tidak valid.');
+		if (typeof patch.active !== 'boolean') {
+				throw new AppError('Status aktif tidak valid.', { code: 'account-invalid' });
+			}
 		nextActive = patch.active;
 		changes.active = nextActive;
 	}
@@ -134,7 +140,10 @@ export async function updateAccount(id, patch, actorId) {
 		id === actorId &&
 		((nextRole !== 'superadmin' && existing.role === 'superadmin') || nextActive === false);
 	if (demotingOrDisablingSelf) {
-		throw new Error('Anda tidak dapat menurunkan atau menonaktifkan akun sendiri.');
+		throw new AppError('Anda tidak dapat menurunkan atau menonaktifkan akun sendiri.', {
+			status: 403,
+			code: 'self-protected'
+		});
 	}
 
 	const removingActiveSuperadmin =
@@ -144,7 +153,10 @@ export async function updateAccount(id, patch, actorId) {
 	if (removingActiveSuperadmin) {
 		const count = await db.countActiveSuperadmins();
 		if (count <= 1) {
-			throw new Error('Harus tersisa minimal satu superadmin aktif.');
+			throw new AppError('Harus tersisa minimal satu superadmin aktif.', {
+				status: 409,
+				code: 'last-superadmin'
+			});
 		}
 	}
 
@@ -157,16 +169,23 @@ export async function updateAccount(id, patch, actorId) {
  * @param {string} actorId
  */
 export async function deleteAccount(id, actorId) {
-	if (id === actorId) throw new Error('Anda tidak dapat menghapus akun sendiri.');
+	if (id === actorId) {
+		throw new AppError('Anda tidak dapat menghapus akun sendiri.', { status: 403, code: 'self-protected' });
+	}
 
 	const existing = await db.findAccountById(id);
-	if (!existing) throw new Error('Akun tidak ditemukan.');
+	if (!existing) throw new AppError('Akun tidak ditemukan.', { status: 404, code: 'account-not-found' });
 
 	if (existing.role === 'superadmin' && existing.active) {
 		const count = await db.countActiveSuperadmins();
-		if (count <= 1) throw new Error('Harus tersedia minimal satu superadmin aktif.');
+		if (count <= 1) {
+			throw new AppError('Harus tersedia minimal satu superadmin aktif.', {
+				status: 409,
+				code: 'last-superadmin'
+			});
+		}
 	}
 
 	const removed = await db.deleteAccount(id);
-	if (!removed) throw new Error('Akun tidak ditemukan.');
+	if (!removed) throw new AppError('Akun tidak ditemukan.', { status: 404, code: 'account-not-found' });
 }

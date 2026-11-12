@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { json } from '@sveltejs/kit';
+import { readJson, requireTeacher } from '#lib/server/http.js';
 import {
 	addExam,
 	getSettings,
@@ -19,17 +20,12 @@ export async function GET({ locals }) {
  * @type {import('./$types').RequestHandler}
  */
 export async function POST({ request, locals }) {
-	if (!locals.teacher) {
-		return json({ message: 'Akses guru diperlukan.' }, { status: 401 });
-	}
+	const denied = requireTeacher(locals);
+	if (denied) return denied;
 
 	/** @type {Record<string, unknown>} */
-	let body;
-	try {
-		body = await request.json();
-	} catch {
-		return json({ message: 'Format permintaan tidak valid.' }, { status: 400 });
-	}
+	const body = await readJson(request);
+	if (body instanceof Response) return body;
 
 	const subject = String(body.subject ?? '').trim();
 	const date = String(body.date ?? '').trim();

@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { verifyPin } from '#lib/server/auth.js';
-import { AttemptError, startAttempt, toClientAttempt } from '#lib/server/attempts.js';
+import { startAttempt, toClientAttempt } from '#lib/server/attempts.js';
+import { errorResponse, readJson } from '#lib/server/http.js';
 import { consume, rateKey, reset } from '#lib/server/rate-limit.js';
 import { clientAddress, rateLimitResponse } from '#lib/server/request.js';
 import {
@@ -27,12 +28,8 @@ export async function POST(event) {
 	}
 
 	/** @type {{ pin?: unknown, studentName?: unknown, nisn?: unknown, clientId?: unknown }} */
-	let body;
-	try {
-		body = await request.json();
-	} catch {
-		return json({ message: 'Format permintaan tidak valid.' }, { status: 400 });
-	}
+	const body = await readJson(request);
+	if (body instanceof Response) return body;
 
 	const pin = String(body.pin ?? '').trim();
 	const studentName = String(body.studentName ?? '').trim().slice(0, 120);
@@ -71,9 +68,6 @@ export async function POST(event) {
 			serverNow: Date.now()
 		});
 	} catch (error) {
-		if (error instanceof AttemptError) {
-			return json({ message: error.message, code: error.code }, { status: error.status });
-		}
-		throw error;
+		return errorResponse(error);
 	}
 }

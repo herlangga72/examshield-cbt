@@ -1,11 +1,11 @@
 import { json } from '@sveltejs/kit';
+import { readJson, requireSuperadmin } from '#lib/server/http.js';
 import { getSettings, saveSettings } from '#lib/server/store.js';
 
 /** @type {import('./$types').RequestHandler} */
 export async function GET({ locals }) {
-	if (!locals.superadmin) {
-		return json({ message: 'Akses superadmin diperlukan.' }, { status: 403 });
-	}
+	const denied = requireSuperadmin(locals);
+	if (denied) return denied;
 	const settings = await getSettings();
 	return json({
 		settings: {
@@ -17,17 +17,12 @@ export async function GET({ locals }) {
 
 /** @type {import('./$types').RequestHandler} */
 export async function POST({ request, locals }) {
-	if (!locals.superadmin) {
-		return json({ message: 'Akses superadmin diperlukan.' }, { status: 403 });
-	}
+	const denied = requireSuperadmin(locals);
+	if (denied) return denied;
 
 	/** @type {{ googleFormUrl?: unknown }} */
-	let body;
-	try {
-		body = await request.json();
-	} catch {
-		return json({ message: 'Format permintaan tidak valid.' }, { status: 400 });
-	}
+	const body = await readJson(request);
+	if (body instanceof Response) return body;
 
 	const googleFormUrl = String(body.googleFormUrl ?? '').trim();
 	if (googleFormUrl) {

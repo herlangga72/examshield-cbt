@@ -1,19 +1,15 @@
 import { json } from '@sveltejs/kit';
-import { AttemptError, extendAttempt, toTeacherAttempt } from '#lib/server/attempts.js';
+import { extendAttempt, toTeacherAttempt } from '#lib/server/attempts.js';
+import { errorResponse, readJson, requireTeacher } from '#lib/server/http.js';
 
 /** @type {import('./$types').RequestHandler} */
 export async function POST({ params, request, locals }) {
-	if (!locals.teacher) {
-		return json({ message: 'Akses guru diperlukan.' }, { status: 401 });
-	}
+	const denied = requireTeacher(locals);
+	if (denied) return denied;
 
 	/** @type {{ minutes?: unknown, reason?: unknown }} */
-	let body;
-	try {
-		body = await request.json();
-	} catch {
-		return json({ message: 'Format permintaan tidak valid.' }, { status: 400 });
-	}
+	const body = await readJson(request);
+	if (body instanceof Response) return body;
 
 	try {
 		const attempt = await extendAttempt(params.id, {
@@ -22,9 +18,6 @@ export async function POST({ params, request, locals }) {
 		});
 		return json({ ok: true, attempt: toTeacherAttempt(attempt) });
 	} catch (error) {
-		if (error instanceof AttemptError) {
-			return json({ message: error.message, code: error.code }, { status: error.status });
-		}
-		throw error;
+		return errorResponse(error);
 	}
 }

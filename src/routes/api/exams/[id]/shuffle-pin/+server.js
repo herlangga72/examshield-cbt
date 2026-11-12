@@ -1,11 +1,11 @@
 import { json } from '@sveltejs/kit';
+import { requireTeacher } from '#lib/server/http.js';
 import { getSettings, shuffleExamPin, toTeacherExam } from '#lib/server/store.js';
 
 /** @type {import('./$types').RequestHandler} */
 export async function POST({ params, locals }) {
-	if (!locals.teacher) {
-		return json({ message: 'Akses guru diperlukan.' }, { status: 401 });
-	}
+	const denied = requireTeacher(locals);
+	if (denied) return denied;
 
 	const updated = await shuffleExamPin(params.id);
 	if (!updated) {

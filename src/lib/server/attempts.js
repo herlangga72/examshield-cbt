@@ -10,20 +10,8 @@ import {
 } from './store.js';
 import { recordAttemptLog } from './violations.js';
 
-export class AttemptError extends Error {
-	/**
-	 * @param {string} message
-	 * @param {number} [status]
-	 * @param {string} [code]
-	 */
-	constructor(message, status = 400, code = 'attempt-error') {
-		super(message);
-		this.name = 'AttemptError';
-		this.status = status;
-		this.code = code;
-	}
-}
-
+import { AttemptError } from './errors.js';
+export { AttemptError };
 /** @param {number} now */
 function iso(now) {
 	return new Date(now).toISOString();

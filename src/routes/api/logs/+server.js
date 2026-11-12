@@ -1,4 +1,5 @@
 import { json } from '@sveltejs/kit';
+import { requireTeacher } from '#lib/server/http.js';
 import { listLogs } from '#lib/server/store.js';
 
 /**
@@ -7,8 +8,7 @@ import { listLogs } from '#lib/server/store.js';
  * @type {import('./$types').RequestHandler}
  */
 export async function GET({ locals }) {
-	if (!locals.teacher) {
-		return json({ message: 'Akses guru diperlukan.' }, { status: 401 });
-	}
+	const denied = requireTeacher(locals);
+	if (denied) return denied;
 	return json({ logs: await listLogs() });
 }

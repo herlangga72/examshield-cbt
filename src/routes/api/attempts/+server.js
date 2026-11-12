@@ -1,4 +1,5 @@
 import { json } from '@sveltejs/kit';
+import { requireTeacher } from '#lib/server/http.js';
 import {
 	listOpenTeacherAttempts,
 	listTeacherAttempts,
@@ -10,9 +11,8 @@ import {
  * @type {import('./$types').RequestHandler}
  */
 export async function GET({ locals, url }) {
-	if (!locals.teacher) {
-		return json({ message: 'Akses guru diperlukan.' }, { status: 401 });
-	}
+	const denied = requireTeacher(locals);
+	if (denied) return denied;
 
 	const startedAt = Date.now();
 	const status = String(url.searchParams.get('status') ?? '').trim();

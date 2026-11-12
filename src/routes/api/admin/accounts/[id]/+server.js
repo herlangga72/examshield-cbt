@@ -1,19 +1,15 @@
 import { json } from '@sveltejs/kit';
 import { deleteAccount, updateAccount } from '#lib/server/accounts.js';
+import { errorResponse, readJson, requireSuperadmin } from '#lib/server/http.js';
 
 /** @type {import('./$types').RequestHandler} */
 export async function PATCH({ params, request, locals }) {
-	if (!locals.superadmin || !locals.user) {
-		return json({ message: 'Akses superadmin diperlukan.' }, { status: 403 });
-	}
+	const denied = requireSuperadmin(locals);
+	if (denied || !locals.user) return denied || json({ message: 'Akses superadmin diperlukan.' }, { status: 403 });
 
 	/** @type {Record<string, unknown>} */
-	let body;
-	try {
-		body = await request.json();
-	} catch {
-		return json({ message: 'Format permintaan tidak valid.' }, { status: 400 });
-	}
+	const body = await readJson(request);
+	if (body instanceof Response) return body;
 
 	/** @type {{ username?: string, password?: string, role?: 'teacher'|'superadmin', active?: boolean }} */
 	const patch = {};
@@ -31,26 +27,19 @@ export async function PATCH({ params, request, locals }) {
 		if (!account) return json({ message: 'Akun tidak ditemukan.' }, { status: 404 });
 		return json({ account });
 	} catch (error) {
-		return json(
-			{ message: error instanceof Error ? error.message : 'Gagal memperbarui akun.' },
-			{ status: 400 }
-		);
+		return errorResponse(error);
 	}
 }
 
 /** @type {import('./$types').RequestHandler} */
 export async function DELETE({ params, locals }) {
-	if (!locals.superadmin || !locals.user) {
-		return json({ message: 'Akses superadmin diperlukan.' }, { status: 403 });
-	}
+	const denied = requireSuperadmin(locals);
+	if (denied || !locals.user) return denied || json({ message: 'Akses superadmin diperlukan.' }, { status: 403 });
 
 	try {
 		await deleteAccount(params.id, locals.user.id);
 		return json({ ok: true });
 	} catch (error) {
-		return json(
-			{ message: error instanceof Error ? error.message : 'Gagal menghapus akun.' },
-			{ status: 400 }
-		);
+		return errorResponse(error);
 	}
 }

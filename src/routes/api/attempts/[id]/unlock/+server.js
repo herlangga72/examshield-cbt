@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { verifyExitPin } from '#lib/server/auth.js';
-import { AttemptError, toClientAttempt, unlockAttempt } from '#lib/server/attempts.js';
+import { toClientAttempt, unlockAttempt } from '#lib/server/attempts.js';
+import { errorResponse, readJson } from '#lib/server/http.js';
 import { consume, rateKey, reset } from '#lib/server/rate-limit.js';
 import { clientAddress, rateLimitResponse } from '#lib/server/request.js';
 
@@ -16,12 +17,8 @@ export async function POST(event) {
 	if (!limit.allowed) return rateLimitResponse(limit.retryAfter);
 
 	/** @type {{ clientId?: unknown, pin?: unknown }} */
-	let body;
-	try {
-		body = await request.json();
-	} catch {
-		return json({ message: 'Format permintaan tidak valid.' }, { status: 400 });
-	}
+	const body = await readJson(request);
+	if (body instanceof Response) return body;
 
 	const clientId = String(body.clientId ?? '').trim().slice(0, 80);
 	const pin = String(body.pin ?? '').trim();
@@ -39,9 +36,6 @@ export async function POST(event) {
 		const attempt = await unlockAttempt(params.id, clientId);
 		return json({ ok: true, attempt: toClientAttempt(attempt) });
 	} catch (error) {
-		if (error instanceof AttemptError) {
-			return json({ message: error.message, code: error.code }, { status: error.status });
-		}
-		throw error;
+		return errorResponse(error);
 	}
 }
