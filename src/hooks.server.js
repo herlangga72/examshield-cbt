@@ -1,4 +1,5 @@
 import { clearSessionCookie, resolveSession } from '#lib/server/auth.js';
+import { dev } from '$app/env';
 
 const CONTENT_SECURITY_POLICY = [
 	"default-src 'self' blob:",
@@ -19,7 +20,7 @@ let configChecked = false;
 
 function assertProductionConfig() {
 	if (configChecked) return;
-	if (process.env.NODE_ENV === 'production') {
+	if (!dev) {
 		const missing = [];
 		if (!process.env.SESSION_SECRET) missing.push('SESSION_SECRET');
 		if (!process.env.EXIT_PIN) missing.push('EXIT_PIN');
@@ -44,7 +45,7 @@ function applySecurityHeaders(response, url) {
 	);
 	headers.set('x-frame-options', 'DENY');
 
-	if (process.env.NODE_ENV === 'production') {
+	if (!dev) {
 		headers.set('strict-transport-security', 'max-age=31536000; includeSubDomains');
 		headers.set('content-security-policy', CONTENT_SECURITY_POLICY);
 	}
