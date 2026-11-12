@@ -1,6 +1,12 @@
 node_modules
 
-# Output
+# Test artifacts
+/test-results
+/playwright-report
+/blob-report
+/playwright/.cache
+/.superpowers
+
 .output
 .vercel
 .netlify

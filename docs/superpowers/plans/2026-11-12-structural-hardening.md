@@ -112,6 +112,8 @@ Urutan ini sengaja: jangan memecah halaman besar sebelum E2E ada di repo dan CI.
 - Create: `e2e/playwright.config.js`
 - Create: `e2e/login.spec.js`
 - Create: `e2e/student-flow.spec.js`
+- Create: `bunfig.toml`
+- Modify: `.gitignore`
 - Modify: `package.json`
 - Modify: `bun.lock`, `package-lock.json`
 
@@ -127,7 +129,16 @@ npm install --package-lock-only
 bunx playwright install chromium
 ```
 
-- [ ] **Step 2: Tulis konfigurasi Playwright**
+- [ ] **Step 2: Scope discovery Bun ke folder `tests/`**
+
+Buat `bunfig.toml` agar `bun test` tidak memuat spec Playwright di `e2e/`.
+
+```toml
+[test]
+root = "tests"
+```
+
+- [ ] **Step 3: Tulis konfigurasi Playwright**
 
 ```js
 // e2e/playwright.config.js
@@ -157,7 +168,7 @@ export default defineConfig({
 });
 ```
 
-- [ ] **Step 3: Tulis tes login yang sudah ada sebagai spec**
+- [ ] **Step 4: Tulis tes login yang sudah ada sebagai spec**
 
 ```js
 // e2e/login.spec.js
@@ -195,7 +206,7 @@ test('tidak ada overflow horizontal di 390px dan 360px', async ({ page }) => {
 });
 ```
 
-- [ ] **Step 4: Tulis tes alur siswa**
+- [ ] **Step 5: Tulis tes alur siswa**
 
 ```js
 // e2e/student-flow.spec.js
@@ -213,7 +224,7 @@ test('siswa masuk lalu melihat daftar mapel', async ({ page }) => {
 });
 ```
 
-- [ ] **Step 5: Tambahkan script package**
+- [ ] **Step 6: Tambahkan script package**
 
 ```json
 {
@@ -224,7 +235,7 @@ test('siswa masuk lalu melihat daftar mapel', async ({ page }) => {
 }
 ```
 
-- [ ] **Step 6: Jalankan dan pastikan lulus**
+- [ ] **Step 7: Jalankan dan pastikan lulus**
 
 ```bash
 bun run test:e2e
@@ -232,10 +243,10 @@ bun run test:e2e
 
 Expected: semua spec lulus, termasuk 390px dan 360px.
 
-- [ ] **Step 7: Commit**
+- [ ] **Step 8: Commit**
 
 ```bash
-git add e2e package.json bun.lock package-lock.json
+git add e2e package.json bun.lock package-lock.json bunfig.toml .gitignore
 git commit -m "test: bring role flows into the repository"
 ```
 
