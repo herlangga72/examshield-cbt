@@ -1564,3 +1564,127 @@ async fn student_unlock_rate_limit_ignores_spoofed_forwarding_and_trusts_configu
     .await;
     assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn monitoring_routes_share_teacher_auth_and_read_the_same_store() {
+    let harness = harness().await;
+    harness.create_account("guru", Role::Teacher).await;
+    harness
+        .seed_attempt("monitor-1", now_ms() + 600_000, 1, Some("123456"))
+        .await;
+    harness
+        .seed_log("monitor-log", "monitor-1", "Pindah tab")
+        .await;
+
+    let login = send(&harness.app, login_request("guru", PASSWORD)).await;
+    let cookie = login.cookie();
+
+    let attempts = send(
+        &harness.app,
+        request(
+            Method::GET,
+            "/api/attempts?status=open&limit=5",
+            &[(header::COOKIE.as_str(), &cookie)],
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(attempts.status, StatusCode::OK, "{}", attempts.text);
+    assert_eq!(attempts.body["mode"], json!("open"));
+    assert_eq!(
+        attempts.body["attempts"]
+            .as_array()
+            .expect("attempts")
+            .len(),
+        1
+    );
+    assert_eq!(attempts.body["attempts"][0]["id"], json!("monitor-1"));
+    assert!(attempts.body["attempts"][0].get("clientId").is_none());
+    assert!(attempts.body["serverNow"].is_i64());
+    assert!(attempts.headers.contains_key("server-timing"));
+
+    let monitoring = send(
+        &harness.app,
+        request(
+            Method::GET,
+            "/api/teacher/monitoring",
+            &[(header::COOKIE.as_str(), &cookie)],
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(monitoring.status, StatusCode::OK, "{}", monitoring.text);
+    assert_eq!(
+        monitoring.body["active"].as_array().expect("active").len(),
+        1
+    );
+    assert_eq!(monitoring.body["active"][0]["id"], json!("monitor-1"));
+    assert!(monitoring.body["serverNow"].is_i64());
+
+    let dashboard = send(
+        &harness.app,
+        request(
+            Method::GET,
+            "/api/teacher/dashboard",
+            &[(header::COOKIE.as_str(), &cookie)],
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(dashboard.status, StatusCode::OK, "{}", dashboard.text);
+    assert_eq!(
+        dashboard.body["dashboard"]["stats"]["activeCount"],
+        json!(1)
+    );
+    assert_eq!(
+        dashboard.body["dashboard"]["activeAttempts"]
+            .as_array()
+            .expect("active attempts")
+            .len(),
+        1
+    );
+    assert!(dashboard.body["dashboard"]["today"].is_string());
+    assert!(dashboard.body["serverNow"].is_i64());
+
+    // Unauthorized callers get the legacy teacher denial on every route.
+    for path in [
+        "/api/attempts",
+        "/api/teacher/monitoring",
+        "/api/teacher/dashboard",
+    ] {
+        let denied = send(&harness.app, request(Method::GET, path, &[], None)).await;
+        assert_eq!(denied.status, StatusCode::UNAUTHORIZED, "{path}");
+        assert_eq!(
+            denied.body["message"],
+            json!("Akses guru diperlukan."),
+            "{path}"
+        );
+    }
+
+    let invalid = send(
+        &harness.app,
+        request(
+            Method::GET,
+            "/api/attempts?status=unknown",
+            &[(header::COOKIE.as_str(), &cookie)],
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(invalid.status, StatusCode::BAD_REQUEST, "{}", invalid.text);
+    assert_eq!(invalid.body["code"], json!("invalid-query"));
+
+    // The same signed-session revocation applies to monitoring reads.
+    harness.set_active("guru", false).await;
+    let revoked = send(
+        &harness.app,
+        request(
+            Method::GET,
+            "/api/teacher/monitoring",
+            &[(header::COOKIE.as_str(), &cookie)],
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(revoked.status, StatusCode::UNAUTHORIZED);
+}

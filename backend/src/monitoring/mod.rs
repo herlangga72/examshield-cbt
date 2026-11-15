@@ -41,6 +41,7 @@
 #![allow(unused_imports)]
 
 pub mod cursor;
+pub mod query;
 pub mod repository;
 pub mod time;
 

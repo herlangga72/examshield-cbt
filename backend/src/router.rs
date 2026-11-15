@@ -32,6 +32,12 @@ use tower_http::{
 };
 use tracing::Level;
 
+// The monitoring handlers are mounted only by this router, so declaring the
+// module here keeps `crate::monitoring` free of Axum types for the standalone
+// query-layer tests that include it directly.
+#[path = "monitoring/handlers.rs"]
+mod monitoring_handlers;
+
 use crate::{
     accounts::{
         handlers::{AccountsState, RepositorySessionAuth},
@@ -39,7 +45,7 @@ use crate::{
     },
     attempts::{
         student_handlers::{student_routes, StudentState},
-        teacher_handlers::{SignedSessionTeacherAuth, TeacherApi},
+        teacher_handlers::{SignedSessionTeacherAuth, SystemClock, TeacherApi},
     },
     auth::{
         cookie,
@@ -51,9 +57,11 @@ use crate::{
     config::Config,
     error::ApiError,
     exams::handlers::{unix_now_ms, ExamApi, SignedSessionAuth},
+    rate_limit::SharedRateLimiter,
     settings::handlers::{SettingsApi, SignedSessionAuth as SettingsSessionAuth},
     storage::{embedded_migrations, migrate::checksum_hex, Store},
 };
+use monitoring_handlers::MonitoringApi;
 
 /// Upper bound on a session-directory lookup. A slow or wedged directory fails
 /// closed with a sanitized server error instead of holding a request open.
@@ -234,6 +242,7 @@ impl AppState {
 pub enum StateError {
     MissingSessionSecret,
     MissingExitPin,
+    RateLimit,
     Auth(AuthError),
     Directory,
 }
@@ -243,6 +252,7 @@ impl fmt::Display for StateError {
         match self {
             Self::MissingSessionSecret => f.write_str("SESSION_SECRET is required"),
             Self::MissingExitPin => f.write_str("EXIT_PIN is required"),
+            Self::RateLimit => f.write_str("rate limiter configuration is invalid"),
             Self::Auth(error) => write!(f, "auth configuration is invalid: {error}"),
             Self::Directory => f.write_str("session directory is unavailable"),
         }
@@ -259,6 +269,7 @@ struct Services {
     teacher_router: Router,
     settings_router: Router,
     student_router: Router,
+    monitoring_router: Router,
     csrf: CsrfPolicy,
 }
 
@@ -274,14 +285,21 @@ impl Services {
             config.allowed_origins.clone(),
         )
         .map_err(StateError::Auth)?;
+        // Reuse the session secret as the rate-limit HMAC key. The limiter adds
+        // its own domain separation, so only opaque digests are persisted.
+        let shared_rate_limiter = Arc::new(
+            SharedRateLimiter::new(store.clone(), secret.expose_secret().as_bytes())
+                .map_err(|_| StateError::RateLimit)?,
+        );
         let signer = SessionSigner::new(secret).map_err(StateError::Auth)?;
         let csrf = auth_config
             .csrf_policy()
             .map_err(|_| StateError::Auth(AuthError::InvalidOriginPolicy))?;
 
         let repository = AccountRepository::new(store.clone());
-        let auth_state =
-            AuthState::from_config(repository.clone(), auth_config).map_err(StateError::Auth)?;
+        let auth_state = AuthState::from_config(repository.clone(), auth_config)
+            .map_err(StateError::Auth)?
+            .with_shared_rate_limiter(shared_rate_limiter);
 
         // Account administration authenticates through the async repository
         // directly, so it never needs the blocking directory bridge.
@@ -322,8 +340,15 @@ impl Services {
 
         // Exam and teacher handlers share the same account directory bridge and
         // the same process Store, so revocation is identical across surfaces.
-        let teacher_auth = SignedSessionTeacherAuth::new(signer, directory, unix_now_ms);
-        let teacher_router = TeacherApi::new(store, teacher_auth, csrf.clone()).router();
+        let teacher_auth =
+            SignedSessionTeacherAuth::new(signer.clone(), Arc::clone(&directory), unix_now_ms);
+        let teacher_router = TeacherApi::new(store.clone(), teacher_auth, csrf.clone()).router();
+
+        // Monitoring reads use the same signed-session authority and Store as
+        // the teacher mutations, so revocation and data views stay consistent.
+        let monitoring_auth = SignedSessionTeacherAuth::new(signer, directory, unix_now_ms);
+        let monitoring_router =
+            MonitoringApi::new(store, monitoring_auth, Arc::new(SystemClock)).api_router();
 
         Ok(Self {
             auth_state,
@@ -332,6 +357,7 @@ impl Services {
             teacher_router,
             settings_router,
             student_router,
+            monitoring_router,
             csrf,
         })
     }
@@ -463,7 +489,8 @@ pub fn build_router(state: AppState) -> Router {
         full_path_api = full_path_api
             .merge(services.account_router.clone())
             .merge(services.teacher_router.clone())
-            .merge(services.student_router.clone());
+            .merge(services.student_router.clone())
+            .merge(services.monitoring_router.clone());
     }
     let api = api
         .fallback(api_not_found)
