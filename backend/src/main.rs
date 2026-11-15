@@ -8,6 +8,8 @@ use std::{
     process::ExitCode,
 };
 
+use examshield_backend::router::verify_schema;
+use examshield_backend::storage::Store;
 use examshield_backend::{build_router, AppState, Config, Readiness};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
@@ -25,7 +27,49 @@ async fn main() -> ExitCode {
         }
     };
 
-    let addr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, config.port));
+    if let Err(error) = config.validate_for_serve() {
+        // ConfigError never carries secret values.
+        tracing::error!(error = %error, "incomplete or unsafe deployment configuration");
+        return ExitCode::FAILURE;
+    }
+
+    let (Some(database_url), Some(auth_token)) = (
+        config.turso_database_url.as_deref(),
+        config.turso_auth_token.as_ref(),
+    ) else {
+        // `validate_for_serve` guarantees this; keep the check local so the
+        // compiler cannot be satisfied by a future refactor that drops it.
+        tracing::error!("remote database configuration is missing");
+        return ExitCode::FAILURE;
+    };
+
+    let store = match Store::connect_remote(database_url, auth_token).await {
+        Ok(store) => store,
+        Err(error) => {
+            // StorageError is sanitized; it never includes the URL or token.
+            tracing::error!(error = %error, "database connection failed");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if let Err(error) = verify_schema(&store).await {
+        // Readiness stays unavailable: the process exits and the orchestrator
+        // can restart or alert instead of serving against an unknown schema.
+        tracing::error!(error = %error, "database schema verification failed");
+        return ExitCode::FAILURE;
+    }
+
+    let port = config.port;
+    let state = match AppState::with_services(config, Readiness::ready(), store) {
+        Ok(state) => state,
+        Err(error) => {
+            tracing::error!(error = %error, "application service initialization failed");
+            return ExitCode::FAILURE;
+        }
+    };
+    let app = build_router(state);
+
+    let addr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
     let listener = match TcpListener::bind(addr).await {
         Ok(listener) => listener,
         Err(error) => {
@@ -34,15 +78,16 @@ async fn main() -> ExitCode {
         }
     };
 
-    // Task B2/B3 will construct readiness after schema and Turso verification.
-    let state = AppState::new(config, Readiness::unavailable());
-    let app = build_router(state);
-
     tracing::info!(%addr, "examshield backend listening");
 
-    match axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
+    // Supply the socket peer address so login rate limiting keys real clients.
+    // Proxies are honored only when configured through TRUSTED_PROXY_CIDRS.
+    match axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
     {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

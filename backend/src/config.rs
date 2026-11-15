@@ -3,13 +3,16 @@
 //! Secrets are wrapped in [`SecretString`] so accidental `Debug` output cannot
 //! leak them into logs. Values are only readable through `expose_secret`.
 
-use std::{collections::HashMap, fmt, path::PathBuf, str::FromStr, time::Duration};
+use std::{collections::HashMap, fmt, net::IpAddr, path::PathBuf, str::FromStr, time::Duration};
 
 use thiserror::Error;
 
 const DEFAULT_PORT: u16 = 8080;
 const DEFAULT_BODY_LIMIT_BYTES: usize = 1024 * 1024;
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+/// Hard floor for the HMAC signing secret. Mirrors `auth::session::MIN_SECRET_BYTES`
+/// without making the configuration layer depend on the auth module.
+pub const MIN_SESSION_SECRET_BYTES: usize = 32;
 
 /// A configuration value that must never appear in logs or error output.
 #[derive(Clone, PartialEq, Eq)]
@@ -44,6 +47,136 @@ impl From<String> for SecretString {
     }
 }
 
+/// A parsed trusted-proxy network.
+///
+/// Only explicitly configured proxies may supply `X-Forwarded-For`. A malformed
+/// value fails configuration parsing instead of silently trusting everyone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IpNet {
+    V4 { base: u32, mask: u32 },
+    V6 { base: u128, mask: u128 },
+}
+
+impl IpNet {
+    pub fn contains(self, address: IpAddr) -> bool {
+        match (self, normalize_ip(address)) {
+            (Self::V4 { base, mask }, IpAddr::V4(address)) => (u32::from(address) & mask) == base,
+            (Self::V6 { base, mask }, IpAddr::V6(address)) => (u128::from(address) & mask) == base,
+            _ => false,
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, ConfigError> {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return Err(ConfigError::invalid(
+                "TRUSTED_PROXY_CIDRS",
+                "must contain IP addresses or CIDR ranges",
+            ));
+        }
+        match raw.split_once('/') {
+            Some((address, prefix)) => {
+                let address: IpAddr = address.trim().parse().map_err(|_| {
+                    ConfigError::invalid("TRUSTED_PROXY_CIDRS", "invalid IP address")
+                })?;
+                let prefix: u8 = prefix.trim().parse().map_err(|_| {
+                    ConfigError::invalid("TRUSTED_PROXY_CIDRS", "invalid CIDR prefix")
+                })?;
+                match normalize_ip(address) {
+                    IpAddr::V4(address) => {
+                        if prefix > 32 {
+                            return Err(ConfigError::invalid(
+                                "TRUSTED_PROXY_CIDRS",
+                                "IPv4 CIDR prefix must be 0-32",
+                            ));
+                        }
+                        let mask = if prefix == 0 {
+                            0
+                        } else {
+                            u32::MAX << (32 - u32::from(prefix))
+                        };
+                        Ok(Self::V4 {
+                            base: u32::from(address) & mask,
+                            mask,
+                        })
+                    }
+                    IpAddr::V6(address) => {
+                        if prefix > 128 {
+                            return Err(ConfigError::invalid(
+                                "TRUSTED_PROXY_CIDRS",
+                                "IPv6 CIDR prefix must be 0-128",
+                            ));
+                        }
+                        let mask = if prefix == 0 {
+                            0
+                        } else {
+                            u128::MAX << (128 - u32::from(prefix))
+                        };
+                        Ok(Self::V6 {
+                            base: u128::from(address) & mask,
+                            mask,
+                        })
+                    }
+                }
+            }
+            None => {
+                match normalize_ip(raw.parse().map_err(|_| {
+                    ConfigError::invalid("TRUSTED_PROXY_CIDRS", "invalid IP address")
+                })?) {
+                    IpAddr::V4(address) => Ok(Self::V4 {
+                        base: u32::from(address),
+                        mask: u32::MAX,
+                    }),
+                    IpAddr::V6(address) => Ok(Self::V6 {
+                        base: u128::from(address),
+                        mask: u128::MAX,
+                    }),
+                }
+            }
+        }
+    }
+}
+
+/// Collapses IPv4-mapped IPv6 addresses so a trusted IPv4 CIDR also matches a
+/// peer that the socket layer reports as `::ffff:a.b.c.d`.
+fn normalize_ip(address: IpAddr) -> IpAddr {
+    match address {
+        IpAddr::V6(address) => match address.to_ipv4_mapped() {
+            Some(address) => IpAddr::V4(address),
+            None => IpAddr::V6(address),
+        },
+        address => address,
+    }
+}
+
+impl IpNet {
+    fn matches_normalized(self, address: IpAddr) -> bool {
+        match (self, address) {
+            (Self::V4 { base, mask }, IpAddr::V4(address)) => (u32::from(address) & mask) == base,
+            (Self::V6 { base, mask }, IpAddr::V6(address)) => (u128::from(address) & mask) == base,
+            _ => false,
+        }
+    }
+}
+
+impl Config {
+    /// True when `address` is configured as trusted infrastructure.
+    pub fn is_trusted_proxy(&self, address: IpAddr) -> bool {
+        let address = normalize_ip(address);
+        self.trusted_proxies
+            .iter()
+            .any(|network| network.matches_normalized(address))
+    }
+}
+
+fn parse_bool(name: &'static str, raw: &str) -> Result<bool, ConfigError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        _ => Err(ConfigError::invalid(name, "expected true or false")),
+    }
+}
+
 /// Runtime configuration resolved from the process environment.
 ///
 /// `turso_*` fields are optional in this shell phase. They are read and
@@ -56,6 +189,20 @@ pub struct Config {
     pub request_timeout: Duration,
     pub turso_database_url: Option<String>,
     pub turso_auth_token: Option<SecretString>,
+    /// HMAC signing secret. Required before the service will serve.
+    pub session_secret: Option<SecretString>,
+    /// `Secure` attribute on the session cookie. Production must use `true`.
+    pub cookie_secure: bool,
+    /// Exact browser origins allowed to perform cookie-authenticated mutations.
+    pub allowed_origins: Vec<String>,
+    /// Immediate peers permitted to supply `X-Forwarded-For`.
+    pub trusted_proxies: Vec<IpNet>,
+    /// Optional supervisor exit PIN. Never logged or serialized.
+    pub exit_pin: Option<SecretString>,
+    /// Legacy fallback Google Form URL used when the settings row is empty.
+    pub google_form_url: String,
+    /// True when `APP_ENV`/`NODE_ENV`/`ENVIRONMENT` names production.
+    pub production: bool,
 }
 
 impl Default for Config {
@@ -67,6 +214,13 @@ impl Default for Config {
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             turso_database_url: None,
             turso_auth_token: None,
+            session_secret: None,
+            cookie_secure: true,
+            allowed_origins: Vec::new(),
+            trusted_proxies: Vec::new(),
+            exit_pin: None,
+            google_form_url: String::new(),
+            production: false,
         }
     }
 }
@@ -82,6 +236,16 @@ pub enum ConfigError {
     TokenWithoutUrl,
     #[error("TURSO_DATABASE_URL is set but TURSO_AUTH_TOKEN is missing")]
     UrlWithoutToken,
+    #[error("SESSION_SECRET is required")]
+    MissingSessionSecret,
+    #[error("SESSION_SECRET must be at least {min} bytes")]
+    WeakSessionSecret { min: usize },
+    #[error("ALLOWED_ORIGIN or PUBLIC_ORIGIN is required")]
+    MissingAllowedOrigins,
+    #[error("COOKIE_SECURE must be true in production")]
+    InsecureCookieInProduction,
+    #[error("TURSO_DATABASE_URL and TURSO_AUTH_TOKEN are required to serve")]
+    MissingDatabase,
 }
 
 impl ConfigError {
@@ -176,7 +340,109 @@ impl Config {
             (None, None) => {}
         }
 
+        config.production = vars
+            .get("APP_ENV")
+            .or_else(|| vars.get("NODE_ENV"))
+            .or_else(|| vars.get("ENVIRONMENT"))
+            .map(|value| {
+                matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "production" | "prod"
+                )
+            })
+            .unwrap_or(false);
+
+        if let Some(raw) = vars.get("SESSION_SECRET") {
+            let secret = raw.trim();
+            if secret.is_empty() {
+                return Err(ConfigError::MissingSessionSecret);
+            }
+            if secret.len() < MIN_SESSION_SECRET_BYTES {
+                return Err(ConfigError::WeakSessionSecret {
+                    min: MIN_SESSION_SECRET_BYTES,
+                });
+            }
+            config.session_secret = Some(SecretString::new(secret.to_owned()));
+        }
+
+        if let Some(raw) = vars.get("COOKIE_SECURE") {
+            config.cookie_secure = parse_bool("COOKIE_SECURE", raw)?;
+        }
+
+        if let Some(raw) = vars
+            .get("ALLOWED_ORIGIN")
+            .or_else(|| vars.get("PUBLIC_ORIGIN"))
+        {
+            let mut origins = Vec::new();
+            for origin in raw.split(',') {
+                let origin = origin.trim();
+                if origin.is_empty() {
+                    return Err(ConfigError::invalid(
+                        "ALLOWED_ORIGIN",
+                        "must not contain empty origins",
+                    ));
+                }
+                if !origins.iter().any(|existing| existing == origin) {
+                    origins.push(origin.to_owned());
+                }
+            }
+            if origins.is_empty() {
+                return Err(ConfigError::MissingAllowedOrigins);
+            }
+            config.allowed_origins = origins;
+        }
+
+        if let Some(raw) = vars
+            .get("TRUSTED_PROXY_CIDRS")
+            .or_else(|| vars.get("TRUSTED_PROXIES"))
+        {
+            let mut proxies = Vec::new();
+            for entry in raw.split(',') {
+                proxies.push(IpNet::parse(entry)?);
+            }
+            config.trusted_proxies = proxies;
+        }
+
+        if let Some(raw) = vars.get("EXIT_PIN") {
+            let pin = raw.trim();
+            if pin.is_empty() {
+                return Err(ConfigError::invalid("EXIT_PIN", "must not be empty"));
+            }
+            config.exit_pin = Some(SecretString::new(pin.to_owned()));
+        }
+
+        if let Some(raw) = vars.get("GOOGLE_FORM_URL") {
+            config.google_form_url = raw.trim().to_owned();
+        }
+
         Ok(config)
+    }
+
+    /// Fail-closed checks required before the HTTP service starts.
+    ///
+    /// This is deliberately stricter than parsing: tests and tooling can build
+    /// a [`Config`] without deployment secrets, but serving always needs a
+    /// session secret, at least one allowed origin, and a remote database.
+    pub fn validate_for_serve(&self) -> Result<(), ConfigError> {
+        let Some(secret) = &self.session_secret else {
+            return Err(ConfigError::MissingSessionSecret);
+        };
+        if secret.expose_secret().len() < MIN_SESSION_SECRET_BYTES {
+            return Err(ConfigError::WeakSessionSecret {
+                min: MIN_SESSION_SECRET_BYTES,
+            });
+        }
+        if self.allowed_origins.is_empty() {
+            return Err(ConfigError::MissingAllowedOrigins);
+        }
+        if self.production && !self.cookie_secure {
+            return Err(ConfigError::InsecureCookieInProduction);
+        }
+        match (&self.turso_database_url, &self.turso_auth_token) {
+            (Some(_), Some(_)) => {}
+            _ => return Err(ConfigError::MissingDatabase),
+        }
+        Ok(())
     }
 }
 
@@ -206,5 +472,84 @@ mod tests {
             .expect_err("url without token");
         assert_eq!(error, ConfigError::UrlWithoutToken);
         assert!(!error.to_string().contains("example.turso.io"));
+    }
+
+    #[test]
+    fn serving_requires_secret_origins_and_database() {
+        let error = Config::default()
+            .validate_for_serve()
+            .expect_err("missing secret");
+        assert_eq!(error, ConfigError::MissingSessionSecret);
+
+        let mut config = Config {
+            session_secret: Some(SecretString::new("0123456789abcdef0123456789abcdef")),
+            allowed_origins: vec!["https://exam.example.com".to_owned()],
+            ..Config::default()
+        };
+        assert_eq!(
+            config.validate_for_serve().expect_err("missing database"),
+            ConfigError::MissingDatabase
+        );
+
+        config.turso_database_url = Some("libsql://example.turso.io".to_owned());
+        config.turso_auth_token = Some(SecretString::new("token"));
+        config
+            .validate_for_serve()
+            .expect("valid deployment config");
+    }
+
+    #[test]
+    fn production_rejects_insecure_cookie_flag() {
+        let config = Config {
+            production: true,
+            cookie_secure: false,
+            session_secret: Some(SecretString::new("0123456789abcdef0123456789abcdef")),
+            allowed_origins: vec!["https://exam.example.com".to_owned()],
+            turso_database_url: Some("libsql://example.turso.io".to_owned()),
+            turso_auth_token: Some(SecretString::new("token")),
+            ..Config::default()
+        };
+        assert_eq!(
+            config.validate_for_serve().expect_err("insecure cookie"),
+            ConfigError::InsecureCookieInProduction
+        );
+    }
+
+    #[test]
+    fn weak_or_empty_session_secret_is_rejected_without_echoing_it() {
+        let error =
+            Config::from_env_map([("SESSION_SECRET", "short-secret")]).expect_err("weak secret");
+        assert_eq!(
+            error,
+            ConfigError::WeakSessionSecret {
+                min: MIN_SESSION_SECRET_BYTES
+            }
+        );
+        assert!(!error.to_string().contains("short-secret"));
+    }
+
+    #[test]
+    fn trusted_proxy_networks_match_exact_and_cidr_ranges() {
+        let network = IpNet::parse("10.0.0.0/8").expect("cidr");
+        assert!(network.contains("10.20.30.40".parse().expect("ip")));
+        assert!(!network.contains("11.0.0.1".parse().expect("ip")));
+
+        let single = IpNet::parse("203.0.113.9").expect("single");
+        assert!(single.contains("203.0.113.9".parse().expect("ip")));
+        assert!(!single.contains("203.0.113.10".parse().expect("ip")));
+        assert!(IpNet::parse("not-an-ip").is_err());
+    }
+
+    #[test]
+    fn config_debug_redacts_session_and_exit_secrets() {
+        let config = Config {
+            session_secret: Some(SecretString::new("session-secret-value-keep-private")),
+            exit_pin: Some(SecretString::new("exit-pin-keep-private")),
+            ..Config::default()
+        };
+        let rendered = format!("{config:?}");
+        assert!(!rendered.contains("session-secret-value-keep-private"));
+        assert!(!rendered.contains("exit-pin-keep-private"));
+        assert!(rendered.contains("[redacted]"));
     }
 }

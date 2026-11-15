@@ -2,16 +2,20 @@
 
 use std::{
     any::Any,
+    fmt,
+    net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        mpsc, Arc, Mutex,
     },
+    thread::JoinHandle,
+    time::Duration,
 };
 
 use axum::{
     body::Body,
-    extract::{Request, State},
+    extract::{ConnectInfo, Request, State},
     http::{header, HeaderValue, Method, StatusCode, Uri},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -28,7 +32,24 @@ use tower_http::{
 };
 use tracing::Level;
 
-use crate::{config::Config, error::ApiError};
+use crate::{
+    accounts::AccountRepository,
+    auth::{
+        cookie,
+        csrf::{CsrfError, CsrfPolicy},
+        handlers::AuthState,
+        session::SessionSigner,
+        AccountDirectory, AccountRecord, AuthConfig, AuthError,
+    },
+    config::Config,
+    error::ApiError,
+    exams::handlers::{unix_now_ms, ExamApi, SignedSessionAuth},
+    storage::{embedded_migrations, migrate::checksum_hex, Store},
+};
+
+/// Upper bound on a session-directory lookup. A slow or wedged directory fails
+/// closed with a sanitized server error instead of holding a request open.
+const DIRECTORY_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Readiness for `/health/ready`.
 ///
@@ -164,6 +185,7 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub readiness: Readiness,
     pub static_files: StaticFiles,
+    services: Option<Arc<Services>>,
 }
 
 impl AppState {
@@ -173,6 +195,193 @@ impl AppState {
             config: Arc::new(config),
             readiness,
             static_files,
+            services: None,
+        }
+    }
+
+    /// Builds application state with the auth and exam HTTP APIs mounted.
+    ///
+    /// Fails closed when the session secret is missing or invalid, when no
+    /// allowed origin is configured, or when the session directory cannot be
+    /// started. The caller is responsible for connecting and verifying the
+    /// [`Store`] before marking readiness.
+    pub fn with_services(
+        config: Config,
+        readiness: Readiness,
+        store: Store,
+    ) -> Result<Self, StateError> {
+        let services = Services::build(&config, store)?;
+        let static_files = StaticFiles::new(&config.static_dir);
+        Ok(Self {
+            config: Arc::new(config),
+            readiness,
+            static_files,
+            services: Some(Arc::new(services)),
+        })
+    }
+}
+
+/// Fail-closed state construction failure. No variant carries a secret.
+#[derive(Debug)]
+pub enum StateError {
+    MissingSessionSecret,
+    Auth(AuthError),
+    Directory,
+}
+
+impl fmt::Display for StateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingSessionSecret => f.write_str("SESSION_SECRET is required"),
+            Self::Auth(error) => write!(f, "auth configuration is invalid: {error}"),
+            Self::Directory => f.write_str("session directory is unavailable"),
+        }
+    }
+}
+
+impl std::error::Error for StateError {}
+
+/// Runtime services mounted under `/api`.
+struct Services {
+    auth_state: AuthState,
+    exam_router: Router,
+    csrf: CsrfPolicy,
+}
+
+impl Services {
+    fn build(config: &Config, store: Store) -> Result<Self, StateError> {
+        let secret = config
+            .session_secret
+            .clone()
+            .ok_or(StateError::MissingSessionSecret)?;
+        let auth_config = AuthConfig::new(
+            secret.clone(),
+            config.cookie_secure,
+            config.allowed_origins.clone(),
+        )
+        .map_err(StateError::Auth)?;
+        let signer = SessionSigner::new(secret).map_err(StateError::Auth)?;
+        let csrf = auth_config
+            .csrf_policy()
+            .map_err(|_| StateError::Auth(AuthError::InvalidOriginPolicy))?;
+
+        let repository = AccountRepository::new(store.clone());
+        let auth_state =
+            AuthState::from_config(repository.clone(), auth_config).map_err(StateError::Auth)?;
+
+        let directory = Arc::new(AsyncDirectory::new(repository)?);
+        let exam_auth = SignedSessionAuth::new(signer, directory, unix_now_ms);
+        let exam_api = ExamApi::new(store, exam_auth, config.google_form_url.clone());
+
+        Ok(Self {
+            auth_state,
+            exam_router: exam_api.router(),
+            csrf,
+        })
+    }
+}
+
+/// Error type for the synchronous [`AccountDirectory`] bridge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirectoryUnavailable;
+
+impl fmt::Display for DirectoryUnavailable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("account directory unavailable")
+    }
+}
+
+impl std::error::Error for DirectoryUnavailable {}
+
+enum DirectoryLookup {
+    ById(String),
+    ByUsername(String),
+}
+
+struct DirectoryRequest {
+    lookup: DirectoryLookup,
+    reply: mpsc::SyncSender<Result<Option<AccountRecord>, DirectoryUnavailable>>,
+}
+
+/// Bridges the async `AccountRepository` into the synchronous
+/// [`AccountDirectory`] trait used by [`SignedSessionAuth`].
+///
+/// A dedicated OS thread owns the blocking side and enters the application
+/// Tokio runtime with `Handle::block_on`. Calling `block_on` directly from an
+/// Axum handler would panic, and blocking a runtime worker would reduce request
+/// concurrency, so the handler instead waits on a bounded channel. Lookups are
+/// serialized by one worker; this is a per-instance bridge, not a shared cache.
+struct AsyncDirectory {
+    sender: Mutex<Option<mpsc::Sender<DirectoryRequest>>>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl AsyncDirectory {
+    fn new(repository: AccountRepository) -> Result<Self, StateError> {
+        let runtime = tokio::runtime::Handle::try_current().map_err(|_| StateError::Directory)?;
+        let (sender, receiver) = mpsc::channel::<DirectoryRequest>();
+        let worker = std::thread::Builder::new()
+            .name("session-directory".to_owned())
+            .spawn(move || {
+                while let Ok(request) = receiver.recv() {
+                    let result = match request.lookup {
+                        DirectoryLookup::ById(id) => runtime
+                            .block_on(repository.find_account_by_id(&id))
+                            .map_err(|_| DirectoryUnavailable),
+                        DirectoryLookup::ByUsername(username) => runtime
+                            .block_on(repository.find_account_by_username(&username))
+                            .map_err(|_| DirectoryUnavailable),
+                    };
+                    let _ = request.reply.send(result);
+                }
+            })
+            .map_err(|_| StateError::Directory)?;
+
+        Ok(Self {
+            sender: Mutex::new(Some(sender)),
+            worker: Mutex::new(Some(worker)),
+        })
+    }
+
+    fn lookup(
+        &self,
+        lookup: DirectoryLookup,
+    ) -> Result<Option<AccountRecord>, DirectoryUnavailable> {
+        let (reply, receiver) = mpsc::sync_channel(1);
+        {
+            let sender = self.sender.lock().map_err(|_| DirectoryUnavailable)?;
+            let sender = sender.as_ref().ok_or(DirectoryUnavailable)?;
+            sender
+                .send(DirectoryRequest { lookup, reply })
+                .map_err(|_| DirectoryUnavailable)?;
+        }
+        receiver
+            .recv_timeout(DIRECTORY_LOOKUP_TIMEOUT)
+            .map_err(|_| DirectoryUnavailable)?
+    }
+}
+
+impl AccountDirectory for AsyncDirectory {
+    type Error = DirectoryUnavailable;
+
+    fn find_by_username(&self, username: &str) -> Result<Option<AccountRecord>, Self::Error> {
+        self.lookup(DirectoryLookup::ByUsername(username.to_owned()))
+    }
+
+    fn find_by_id(&self, id: &str) -> Result<Option<AccountRecord>, Self::Error> {
+        self.lookup(DirectoryLookup::ById(id.to_owned()))
+    }
+}
+
+impl Drop for AsyncDirectory {
+    fn drop(&mut self) {
+        if let Ok(mut sender) = self.sender.lock() {
+            let _ = sender.take();
+        }
+        if let Ok(mut worker) = self.worker.lock() {
+            if let Some(worker) = worker.take() {
+                let _ = worker.join();
+            }
         }
     }
 }
@@ -182,39 +391,233 @@ impl AppState {
 pub fn build_router(state: AppState) -> Router {
     let body_limit = state.config.body_limit_bytes;
     let timeout_state = state.clone();
+    let mut api = Router::new();
+    if let Some(services) = state.services.as_ref() {
+        api = api
+            .merge(crate::auth::handlers::api_router(
+                services.auth_state.clone(),
+            ))
+            .merge(services.exam_router.clone())
+            .layer(middleware::from_fn_with_state(state.clone(), api_client_ip))
+            .layer(middleware::from_fn_with_state(state.clone(), api_csrf));
+    }
+    let api = api
+        .fallback(api_not_found)
+        .method_not_allowed_fallback(api_not_found);
 
-    Router::new()
+    let core = Router::new()
         .route("/health/live", get(health_live))
         .route("/health/ready", get(health_ready))
-        .nest(
-            "/api",
-            Router::new()
-                .fallback(api_not_found)
-                .method_not_allowed_fallback(api_not_found),
-        )
         .fallback(static_handler)
         .method_not_allowed_fallback(method_not_allowed)
-        .with_state(state)
-        .layer(
-            ServiceBuilder::new()
-                // Outermost: security header survives panics and timeouts.
-                .layer(SetResponseHeaderLayer::overriding(
-                    header::X_CONTENT_TYPE_OPTIONS,
-                    HeaderValue::from_static("nosniff"),
-                ))
-                .layer(CatchPanicLayer::custom(handle_panic))
-                // Readiness returns 503 by design while storage is unverified;
-                // keep those expected statuses out of ERROR-level logs.
-                .layer(
-                    TraceLayer::new_for_http()
-                        .on_failure(DefaultOnFailure::new().level(Level::DEBUG)),
-                )
-                .layer(middleware::from_fn_with_state(
-                    timeout_state,
-                    timeout_middleware,
-                ))
-                .layer(RequestBodyLimitLayer::new(body_limit)),
+        .with_state(state);
+
+    core.nest("/api", api).layer(
+        ServiceBuilder::new()
+            // Outermost: security header survives panics and timeouts.
+            .layer(SetResponseHeaderLayer::overriding(
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            ))
+            .layer(CatchPanicLayer::custom(handle_panic))
+            // Readiness returns 503 by design while storage is unverified;
+            // keep those expected statuses out of ERROR-level logs.
+            .layer(
+                TraceLayer::new_for_http().on_failure(DefaultOnFailure::new().level(Level::DEBUG)),
+            )
+            .layer(middleware::from_fn_with_state(
+                timeout_state,
+                timeout_middleware,
+            ))
+            .layer(RequestBodyLimitLayer::new(body_limit)),
+    )
+}
+
+/// Resolves the client address from `X-Forwarded-For` only when the immediate
+/// peer is an explicitly configured trusted proxy.
+///
+/// Forwarding headers are always removed from the request first, so no
+/// downstream handler can accidentally trust a spoofed value. A malformed
+/// header, an absent peer address, or an untrusted peer leaves the socket
+/// address in place. `ConnectInfo` is provided by
+/// `into_make_service_with_connect_info` in production and by tests.
+async fn api_client_ip(
+    State(state): State<AppState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let forwarded = request
+        .headers()
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .collect::<Vec<_>>()
+        .join(",");
+    request.headers_mut().remove("x-forwarded-for");
+    request.headers_mut().remove("x-real-ip");
+
+    if let Some(peer) = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|connect| connect.0)
+    {
+        if state.config.is_trusted_proxy(peer.ip()) {
+            if let Some(client) = forwarded_client(&forwarded, peer.ip(), &state.config) {
+                request
+                    .extensions_mut()
+                    .insert(ConnectInfo(SocketAddr::new(client, peer.port())));
+            }
+        }
+    }
+
+    next.run(request).await
+}
+
+fn forwarded_client(raw: &str, peer: IpAddr, config: &Config) -> Option<IpAddr> {
+    if raw.trim().is_empty() {
+        return None;
+    }
+    let mut hops = raw
+        .split(',')
+        .map(|hop| hop.trim().parse::<IpAddr>())
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    if hops.is_empty() {
+        return None;
+    }
+    hops.push(peer);
+    // The immediate peer is already known to be trusted. Walk right to left and
+    // return the first hop that is not configured as trusted infrastructure.
+    hops.iter()
+        .rev()
+        .skip(1)
+        .copied()
+        .find(|hop| !config.is_trusted_proxy(*hop))
+}
+
+/// Same-origin enforcement for cookie-authenticated unsafe API requests.
+///
+/// Login has no session cookie, so it is not blocked here. Logout and every
+/// mutation performed with a `__session` or legacy cookie must present an
+/// allowed `Origin`/`Referer`. The logout handler repeats this check so it is
+/// still enforced when it is mounted without this middleware.
+async fn api_csrf(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let Some(services) = state.services.as_ref() else {
+        return next.run(request).await;
+    };
+    if is_safe_method(request.method()) {
+        return next.run(request).await;
+    }
+
+    let cookie_header = request
+        .headers()
+        .get(header::COOKIE)
+        .and_then(|value| value.to_str().ok());
+    let authenticated = cookie::session_token_from_header(cookie_header).is_some()
+        || cookie::legacy_token_from_header(cookie_header).is_some();
+    if !authenticated {
+        return next.run(request).await;
+    }
+
+    let origin = header_str(request.headers(), header::ORIGIN);
+    let referer = header_str(request.headers(), header::REFERER);
+    let sec_fetch_site = header_str(
+        request.headers(),
+        axum::http::HeaderName::from_static("sec-fetch-site"),
+    );
+    match services
+        .csrf
+        .check(request.method().as_str(), origin, referer, sec_fetch_site)
+    {
+        Ok(()) => next.run(request).await,
+        Err(error) => csrf_rejected(error),
+    }
+}
+
+fn is_safe_method(method: &Method) -> bool {
+    matches!(
+        *method,
+        Method::GET | Method::HEAD | Method::OPTIONS | Method::TRACE
+    )
+}
+
+fn header_str(headers: &axum::http::HeaderMap, name: axum::http::HeaderName) -> Option<&str> {
+    headers.get(name).and_then(|value| value.to_str().ok())
+}
+
+fn csrf_rejected(error: CsrfError) -> Response {
+    let status = StatusCode::from_u16(error.clone().status()).unwrap_or(StatusCode::FORBIDDEN);
+    let message = error.clone().message();
+    let code = error.clone().code();
+    (
+        status,
+        Json(serde_json::json!({
+            "message": message,
+            "code": code,
+        })),
+    )
+        .into_response()
+}
+
+/// Sanitized schema verification failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SchemaError {
+    Unavailable,
+    MigrationMismatch,
+    MissingTable,
+}
+
+impl fmt::Display for SchemaError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unavailable => f.write_str("database schema cannot be read"),
+            Self::MigrationMismatch => f.write_str("database migration history does not match"),
+            Self::MissingTable => f.write_str("database schema is incomplete"),
+        }
+    }
+}
+
+impl std::error::Error for SchemaError {}
+
+/// Checks that the remote database contains every committed table and that the
+/// applied migration ledger matches the embedded migrations exactly, including
+/// checksums. Startup calls this before marking `/health/ready` successful.
+pub async fn verify_schema(store: &Store) -> Result<(), SchemaError> {
+    let tables = store
+        .query_one(
+            "SELECT count(*) AS total FROM sqlite_master WHERE type = 'table' AND name IN \
+             ('schema_migrations', 'accounts', 'exams', 'attempts', 'logs', 'settings')",
+            &[],
         )
+        .await
+        .map_err(|_| SchemaError::Unavailable)?
+        .ok_or(SchemaError::Unavailable)?
+        .integer("total")
+        .ok_or(SchemaError::Unavailable)?;
+    if tables != 6 {
+        return Err(SchemaError::MissingTable);
+    }
+
+    let rows = store
+        .query(
+            "SELECT version, checksum FROM schema_migrations ORDER BY version",
+            &[],
+        )
+        .await
+        .map_err(|_| SchemaError::Unavailable)?;
+    let migrations = embedded_migrations();
+    if rows.len() != migrations.len() {
+        return Err(SchemaError::MigrationMismatch);
+    }
+    for (row, migration) in rows.iter().zip(migrations) {
+        if row.text("version") != Some(migration.version) {
+            return Err(SchemaError::MigrationMismatch);
+        }
+        if row.text("checksum") != Some(checksum_hex(migration.sql).as_str()) {
+            return Err(SchemaError::MigrationMismatch);
+        }
+    }
+    Ok(())
 }
 
 /// `tower-http`'s timeout layer requires the inner response body to implement
