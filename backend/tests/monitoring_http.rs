@@ -495,10 +495,7 @@ async fn get(addr: SocketAddr, path: &str, cookie: Option<&str>) -> HttpResponse
 fn decode_chunked(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut rest = bytes;
-    loop {
-        let Some(line_end) = rest.windows(2).position(|window| window == b"\r\n") else {
-            break;
-        };
+    while let Some(line_end) = rest.windows(2).position(|window| window == b"\r\n") {
         let size_text = String::from_utf8_lossy(&rest[..line_end]);
         let size = usize::from_str_radix(size_text.trim(), 16).unwrap_or(0);
         rest = &rest[line_end + 2..];
