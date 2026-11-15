@@ -316,7 +316,7 @@ fn start_on_another_device_adds_a_strike_but_is_rejected() {
 
     assert_eq!(error.status, 409);
     assert_eq!(error.code, "other-device");
-    let persisted = error.persisted.expect("strike must be persisted");
+    let persisted = error.persisted().expect("strike must be persisted");
     assert_eq!(persisted.violations, 1);
     assert_eq!(persisted.strikes, 1);
     assert_eq!(
@@ -347,7 +347,7 @@ fn start_with_an_active_attempt_for_another_exam_is_rejected_unchanged() {
 
     assert_eq!(error.status, 409);
     assert_eq!(error.code, "other-exam");
-    assert!(error.persisted.is_none());
+    assert!(error.persisted().is_none());
     assert!(error.events.is_empty());
 }
 
@@ -371,7 +371,7 @@ fn start_after_expiry_marks_the_same_exam_expired_and_rejects() {
 
     assert_eq!(error.status, 409);
     assert_eq!(error.code, "expired");
-    let persisted = error.persisted.expect("expiry must be persisted");
+    let persisted = error.persisted().expect("expiry must be persisted");
     assert_eq!(persisted.status, AttemptStatus::Expired);
     assert_eq!(persisted.ended_at, Some(now));
     assert_eq!(persisted.exit_reason.as_deref(), Some(TIME_UP_REASON));
@@ -418,7 +418,7 @@ fn start_after_expiry_does_not_event_an_already_expired_row() {
     )
     .expect_err("already-expired same exam must still fail");
     assert_eq!(error.code, "expired");
-    assert!(error.persisted.is_none());
+    assert!(error.persisted().is_none());
     assert!(error.events.is_empty());
 
     let created = start(
@@ -456,12 +456,12 @@ fn resume_on_an_expired_snapshot_persists_expiry_before_failing() {
     let error = resume_attempt(Some(&attempt), CLIENT, now).expect_err("expired");
 
     assert_eq!((error.status, error.code), (409, "expired"));
-    let persisted = error.persisted.expect("expiry must be persisted");
+    assert_eq!(error.events.len(), 1);
+    assert_eq!(error.events[0].kind, AttemptEventKind::Expired);
+    let persisted = error.into_persisted().expect("expiry must be persisted");
     assert_eq!(persisted.status, AttemptStatus::Expired);
     assert_eq!(persisted.ended_at, Some(now));
     assert_eq!(persisted.exit_reason.as_deref(), Some(TIME_UP_REASON));
-    assert_eq!(error.events.len(), 1);
-    assert_eq!(error.events[0].kind, AttemptEventKind::Expired);
 }
 
 #[test]
@@ -722,7 +722,7 @@ fn violations_validate_reason_device_and_expiry() {
     let expired = record_violation(Some(&attempt), CLIENT, "Pindah tab", attempt.deadline)
         .expect_err("expired");
     assert_eq!((expired.status, expired.code), (409, "expired"));
-    assert!(expired.persisted.is_none(), "pre-check does not mutate");
+    assert!(expired.persisted().is_none(), "pre-check does not mutate");
 
     let long_reason = "a".repeat(260);
     let result = record_violation(Some(&attempt), CLIENT, &long_reason, BASE).expect("valid");

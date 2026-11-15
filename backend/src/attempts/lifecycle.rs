@@ -137,7 +137,12 @@ pub struct AttemptError {
     pub status: u16,
     pub code: &'static str,
     pub message: &'static str,
-    pub persisted: Option<Attempt>,
+    /// Mutated attempt to commit before returning the error, if any.
+    ///
+    /// Boxed so the `Err` side of every `Result` stays small
+    /// (`clippy::result_large_err`); use [`Self::persisted`] or
+    /// [`Self::into_persisted`] for access.
+    pub persisted: Option<Box<Attempt>>,
     pub events: Vec<AttemptEvent>,
 }
 
@@ -155,9 +160,19 @@ impl AttemptError {
     /// Attaches a state change that must be committed before the error is
     /// returned to the client.
     pub fn with_persisted(mut self, attempt: Attempt, events: Vec<AttemptEvent>) -> Self {
-        self.persisted = Some(attempt);
+        self.persisted = Some(Box::new(attempt));
         self.events = events;
         self
+    }
+
+    /// Borrows the mutation that must be committed, if any.
+    pub fn persisted(&self) -> Option<&Attempt> {
+        self.persisted.as_deref()
+    }
+
+    /// Takes ownership of the mutation that must be committed, if any.
+    pub fn into_persisted(self) -> Option<Attempt> {
+        self.persisted.map(|attempt| *attempt)
     }
 
     pub fn not_found() -> Self {
