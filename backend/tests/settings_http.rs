@@ -294,6 +294,7 @@ fn sorted_keys(value: &Value) -> Vec<&str> {
     keys
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn insert_log(
     store: &Store,
     id: &str,
