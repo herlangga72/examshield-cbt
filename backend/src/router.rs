@@ -33,7 +33,11 @@ use tower_http::{
 use tracing::Level;
 
 use crate::{
-    accounts::AccountRepository,
+    accounts::{
+        handlers::{AccountsState, RepositorySessionAuth},
+        AccountRepository,
+    },
+    attempts::teacher_handlers::{SignedSessionTeacherAuth, TeacherApi},
     auth::{
         cookie,
         csrf::{CsrfError, CsrfPolicy},
@@ -245,6 +249,8 @@ impl std::error::Error for StateError {}
 struct Services {
     auth_state: AuthState,
     exam_router: Router,
+    account_router: Router,
+    teacher_router: Router,
     csrf: CsrfPolicy,
 }
 
@@ -269,13 +275,32 @@ impl Services {
         let auth_state =
             AuthState::from_config(repository.clone(), auth_config).map_err(StateError::Auth)?;
 
+        // Account administration authenticates through the async repository
+        // directly, so it never needs the blocking directory bridge.
+        let account_router = crate::accounts::handlers::router(AccountsState::new(
+            repository.clone(),
+            Arc::new(RepositorySessionAuth::new(
+                repository.clone(),
+                signer.clone(),
+            )),
+            Some(csrf.clone()),
+        ));
+
         let directory = Arc::new(AsyncDirectory::new(repository)?);
-        let exam_auth = SignedSessionAuth::new(signer, directory, unix_now_ms);
-        let exam_api = ExamApi::new(store, exam_auth, config.google_form_url.clone());
+        let exam_auth = SignedSessionAuth::new(signer.clone(), Arc::clone(&directory), unix_now_ms);
+        let exam_router =
+            ExamApi::new(store.clone(), exam_auth, config.google_form_url.clone()).router();
+
+        // Exam and teacher handlers share the same account directory bridge and
+        // the same process Store, so revocation is identical across surfaces.
+        let teacher_auth = SignedSessionTeacherAuth::new(signer, directory, unix_now_ms);
+        let teacher_router = TeacherApi::new(store, teacher_auth, csrf.clone()).router();
 
         Ok(Self {
             auth_state,
-            exam_router: exam_api.router(),
+            exam_router,
+            account_router,
+            teacher_router,
             csrf,
         })
     }
@@ -392,6 +417,7 @@ pub fn build_router(state: AppState) -> Router {
     let body_limit = state.config.body_limit_bytes;
     let timeout_state = state.clone();
     let mut api = Router::new();
+    let mut full_path_api = Router::new();
     if let Some(services) = state.services.as_ref() {
         api = api
             .merge(crate::auth::handlers::api_router(
@@ -400,6 +426,11 @@ pub fn build_router(state: AppState) -> Router {
             .merge(services.exam_router.clone())
             .layer(middleware::from_fn_with_state(state.clone(), api_client_ip))
             .layer(middleware::from_fn_with_state(state.clone(), api_csrf));
+        // These modules own canonical `/api/...` paths and enforce CSRF inside
+        // their handlers, so they are merged at the root instead of re-nested.
+        full_path_api = full_path_api
+            .merge(services.account_router.clone())
+            .merge(services.teacher_router.clone());
     }
     let api = api
         .fallback(api_not_found)
@@ -412,7 +443,7 @@ pub fn build_router(state: AppState) -> Router {
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(state);
 
-    core.nest("/api", api).layer(
+    core.merge(full_path_api).nest("/api", api).layer(
         ServiceBuilder::new()
             // Outermost: security header survives panics and timeouts.
             .layer(SetResponseHeaderLayer::overriding(

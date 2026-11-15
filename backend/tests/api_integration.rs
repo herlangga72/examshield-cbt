@@ -17,7 +17,10 @@
 
 #![cfg(feature = "test-local")]
 
-use std::net::SocketAddr;
+use std::{
+    net::SocketAddr,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use axum::{
     body::Body,
@@ -46,6 +49,14 @@ const PEER: SocketAddr = SocketAddr::new(
     std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 20, 30, 40)),
     50_000,
 );
+const ISO_CREATED: &str = "2026-11-15T00:00:00.000Z";
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock")
+        .as_millis() as i64
+}
 
 struct Harness {
     _dir: TempDir,
@@ -126,6 +137,37 @@ impl Harness {
             .expect("count exams")
             .and_then(|row| row.integer("total"))
             .expect("count")
+    }
+
+    async fn seed_attempt(&self, id: &str, deadline: i64, strikes: i64, unlock_code: Option<&str>) {
+        self.store
+            .execute(
+                "INSERT INTO attempts (\
+                     id, exam_id, subject, student_name, nisn, client_id, status, \
+                     started_at, deadline, violations, strikes, unlock_count, unlock_code, \
+                     resume_count, last_resume_at, created_at, updated_at\
+                 ) VALUES (\
+                     ?1, ?2, ?3, ?4, ?5, ?6, 'active', ?7, ?8, 0, ?9, 0, ?10, \
+                     0, ?7, ?11, ?11\
+                 )",
+                &[
+                    SqlValue::Text(id.to_owned()),
+                    SqlValue::Text("exam-integrated".to_owned()),
+                    SqlValue::Text("Matematika Sintetis".to_owned()),
+                    SqlValue::Text("Siti Aminah".to_owned()),
+                    SqlValue::Text("0012345678".to_owned()),
+                    SqlValue::Text("device-alpha-0001".to_owned()),
+                    SqlValue::Text(ISO_CREATED.to_owned()),
+                    SqlValue::Integer(deadline),
+                    SqlValue::Integer(strikes),
+                    unlock_code
+                        .map(|code| SqlValue::Text(code.to_owned()))
+                        .unwrap_or(SqlValue::Null),
+                    SqlValue::Text(ISO_CREATED.to_owned()),
+                ],
+            )
+            .await
+            .expect("seed attempt");
     }
 }
 
@@ -217,6 +259,22 @@ fn create_exam_request(cookie: &str, origin: &str) -> Request<Body> {
             "duration": 60,
             "pin": "2468",
             "url": ""
+        })),
+    )
+}
+
+fn create_account_request(cookie: &str, origin: &str, username: &str) -> Request<Body> {
+    request(
+        Method::POST,
+        "/api/admin/accounts",
+        &[
+            (header::COOKIE.as_str(), cookie),
+            (header::ORIGIN.as_str(), origin),
+        ],
+        Some(json!({
+            "username": username,
+            "password": PASSWORD,
+            "role": "teacher"
         })),
     )
 }
@@ -750,4 +808,218 @@ async fn secret_values_never_appear_in_debug_output_or_responses() {
     assert!(!login.text.contains(SESSION_SECRET));
     assert!(!login.text.contains(PASSWORD));
     assert!(!login.text.contains("password_hash"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn superadmin_account_crud_runs_through_the_combined_router() {
+    let harness = harness().await;
+    harness.create_account("admin", Role::Superadmin).await;
+    harness.create_account("guru", Role::Teacher).await;
+
+    let admin_login = send(&harness.app, login_request("admin", PASSWORD)).await;
+    assert_eq!(admin_login.status, StatusCode::OK, "{}", admin_login.text);
+    let admin_cookie = admin_login.cookie();
+
+    // Non-superadmins are rejected even with a valid teacher session.
+    let teacher_login = send(&harness.app, login_request("guru", PASSWORD)).await;
+    let teacher_cookie = teacher_login.cookie();
+    let denied = send(
+        &harness.app,
+        create_account_request(&teacher_cookie, ALLOWED_ORIGIN, "guru2"),
+    )
+    .await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN, "{}", denied.text);
+    assert_eq!(
+        denied.body["message"],
+        json!("Akses superadmin diperlukan.")
+    );
+
+    // Anonymous requests are also rejected and never list accounts.
+    let anonymous = send(
+        &harness.app,
+        request(Method::GET, "/api/admin/accounts", &[], None),
+    )
+    .await;
+    assert_eq!(anonymous.status, StatusCode::FORBIDDEN);
+    assert!(anonymous.body.get("accounts").is_none());
+
+    // A cross-origin create is blocked before parsing or persistence.
+    let cross_origin = send(
+        &harness.app,
+        create_account_request(&admin_cookie, FOREIGN_ORIGIN, "guru2"),
+    )
+    .await;
+    assert_eq!(cross_origin.status, StatusCode::FORBIDDEN);
+    assert_eq!(cross_origin.body["code"], json!("csrf-rejected"));
+
+    let created = send(
+        &harness.app,
+        create_account_request(&admin_cookie, ALLOWED_ORIGIN, "guru2"),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.text);
+    let account = &created.body["account"];
+    assert_eq!(account["username"], json!("guru2"));
+    assert_eq!(account["role"], json!("teacher"));
+    assert_eq!(account["active"], json!(true));
+    assert!(account.get("password").is_none());
+    assert!(account.get("passwordHash").is_none());
+    assert!(account.get("sessionVersion").is_none());
+    let account_id = account["id"].as_str().expect("account id").to_owned();
+
+    let list = send(
+        &harness.app,
+        request(
+            Method::GET,
+            "/api/admin/accounts",
+            &[(header::COOKIE.as_str(), &admin_cookie)],
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(list.status, StatusCode::OK);
+    let accounts = list.body["accounts"].as_array().expect("accounts");
+    assert_eq!(accounts.len(), 3);
+    assert!(accounts
+        .iter()
+        .all(|account| account.get("passwordHash").is_none()));
+
+    // Disable the account, then prove the new session cannot log in.
+    let disabled = send(
+        &harness.app,
+        request(
+            Method::PATCH,
+            &format!("/api/admin/accounts/{account_id}"),
+            &[
+                (header::COOKIE.as_str(), &admin_cookie),
+                (header::ORIGIN.as_str(), ALLOWED_ORIGIN),
+            ],
+            Some(json!({ "active": false })),
+        ),
+    )
+    .await;
+    assert_eq!(disabled.status, StatusCode::OK, "{}", disabled.text);
+    assert_eq!(disabled.body["account"]["active"], json!(false));
+
+    let blocked_login = send(&harness.app, login_request("guru2", PASSWORD)).await;
+    assert_eq!(blocked_login.status, StatusCode::UNAUTHORIZED);
+
+    let deleted = send(
+        &harness.app,
+        request(
+            Method::DELETE,
+            &format!("/api/admin/accounts/{account_id}"),
+            &[
+                (header::COOKIE.as_str(), &admin_cookie),
+                (header::ORIGIN.as_str(), ALLOWED_ORIGIN),
+            ],
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.text);
+    assert_eq!(deleted.body["ok"], json!(true));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn teacher_attempt_mutations_run_through_the_combined_router() {
+    let harness = harness().await;
+    harness.create_account("guru", Role::Teacher).await;
+    harness
+        .seed_attempt("attempt-1", now_ms() + 600_000, 3, Some("111111"))
+        .await;
+
+    let login = send(&harness.app, login_request("guru", PASSWORD)).await;
+    let cookie = login.cookie();
+
+    let extend = |cookie: &str, origin: &str| {
+        request(
+            Method::POST,
+            "/api/attempts/attempt-1/extend",
+            &[
+                (header::COOKIE.as_str(), cookie),
+                (header::ORIGIN.as_str(), origin),
+            ],
+            Some(json!({ "minutes": 10, "reason": "Tambahan waktu" })),
+        )
+    };
+
+    let extended = send(&harness.app, extend(&cookie, ALLOWED_ORIGIN)).await;
+    assert_eq!(extended.status, StatusCode::OK, "{}", extended.text);
+    assert_eq!(extended.body["ok"], json!(true));
+    assert_eq!(extended.body["attempt"]["extensionCount"], json!(1));
+    assert_eq!(extended.body["attempt"]["status"], json!("active"));
+
+    // Cross-origin attempts are rejected before authorization or persistence.
+    let cross_origin = send(&harness.app, extend(&cookie, FOREIGN_ORIGIN)).await;
+    assert_eq!(cross_origin.status, StatusCode::FORBIDDEN);
+    assert_eq!(cross_origin.body["code"], json!("csrf-rejected"));
+
+    let anonymous = send(
+        &harness.app,
+        request(
+            Method::POST,
+            "/api/attempts/attempt-1/extend",
+            &[(header::ORIGIN.as_str(), ALLOWED_ORIGIN)],
+            Some(json!({ "minutes": 5 })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        anonymous.status,
+        StatusCode::UNAUTHORIZED,
+        "{}",
+        anonymous.text
+    );
+    assert_eq!(anonymous.body["message"], json!("Akses guru diperlukan."));
+
+    // The extension count did not advance from the rejected requests.
+    let repository =
+        examshield_backend::attempts::repository::AttemptRepository::new(harness.store.clone());
+    let attempt = repository
+        .get("attempt-1")
+        .await
+        .expect("read attempt")
+        .expect("attempt exists");
+    assert_eq!(attempt.extension_count, 1);
+    assert_eq!(attempt.strikes, 3);
+
+    let unlocked = send(
+        &harness.app,
+        request(
+            Method::POST,
+            "/api/attempts/attempt-1/teacher-unlock",
+            &[
+                (header::COOKIE.as_str(), &cookie),
+                (header::ORIGIN.as_str(), ALLOWED_ORIGIN),
+            ],
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(unlocked.status, StatusCode::OK, "{}", unlocked.text);
+    assert_eq!(unlocked.body["attempt"]["strikes"], json!(0));
+    assert!(unlocked.body["attempt"]["unlockCode"].is_string());
+    assert_ne!(unlocked.body["attempt"]["unlockCode"], json!("111111"));
+
+    let ended = send(
+        &harness.app,
+        request(
+            Method::POST,
+            "/api/attempts/attempt-1/force-end",
+            &[
+                (header::COOKIE.as_str(), &cookie),
+                (header::ORIGIN.as_str(), ALLOWED_ORIGIN),
+            ],
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(ended.status, StatusCode::OK, "{}", ended.text);
+    assert_eq!(ended.body["attempt"]["status"], json!("finished"));
+
+    // Disabling the teacher revokes the signed session for teacher routes too.
+    harness.set_active("guru", false).await;
+    let revoked = send(&harness.app, extend(&cookie, ALLOWED_ORIGIN)).await;
+    assert_eq!(revoked.status, StatusCode::UNAUTHORIZED, "{}", revoked.text);
 }
