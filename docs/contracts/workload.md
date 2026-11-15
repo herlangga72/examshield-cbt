@@ -170,7 +170,8 @@ Derived scheduled request rates, excluding exam-start bursts, admin traffic, and
 
 These are scheduling rates, not measured latency or capacity claims. The 20-user run models the
 pilot. The 150-user run models peak use. The load test must also include the exam-start burst,
-where all students unlock near the same time, and at least one 500-row monitoring delta page.
+where all students unlock near the same time. Separately seed more than 500 synthetic attempts
+for a pagination correctness test, without treating that larger dataset as the 150-student load run.
 
 ## 6. Reproducible synthetic fixture
 
@@ -191,9 +192,7 @@ Fixed parameters:
   through the normal provisioning path with a generated test-only password that is never
   committed or printed. Two teacher browser views are simulated: one monitoring page and one
   dashboard page.
-- Exam: exactly one scheduled exam with a fixed Jakarta date, for example `2031-02-04`,
-  `startTime` `08:00`, `endTime` `10:00`, and `duration` 90 minutes. The date is far enough in
-  the future to avoid interacting with live schedules. PIN and form URL are synthetic.
+- Exam: exactly one scheduled exam, with a Jakarta date and start/end times generated relative to the actual run clock so that it is open during the load test, and `duration` 90 minutes. Record those concrete values and reuse them for both runs. PIN and form URL are synthetic.
 - Form submissions: none. The form URL points at a local sink or a non-navigated placeholder,
   and the driver never opens or submits a Google Form. Webhook delivery is disabled or sent to
   a local sink.
@@ -224,7 +223,7 @@ Baseline (Bun plus Firestore) and candidate (Rust plus Turso) runs must use the 
 - Foreground policy: 8 s +/-20 percent student heartbeat, 30 s +/-20 percent monitoring and
   dashboard, with the same hidden schedule and retry policy.
 - Reconnect, violation, extension, and finish timings.
-- Region and resource shape: Cloud Run Jakarta and the designated Singapore database region.
+- Cloud Run region and resource shape: Jakarta with matching settings. Keep each database in its designated region, Firestore in its existing baseline location and Turso in Singapore, and report both explicitly.
 - Measurement window, warm-up, cold-start separation, and concurrency sweep (20, 80, 150).
 - Test driver version, retry limits, and failure-injection schedule.
 
