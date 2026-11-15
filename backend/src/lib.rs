@@ -5,6 +5,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod accounts;
+pub mod attempts;
 pub mod auth;
 pub mod config;
 pub mod error;
