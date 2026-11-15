@@ -13,6 +13,7 @@ pub mod config;
 pub mod error;
 pub mod exams;
 pub mod monitoring;
+pub mod page_loads;
 pub mod rate_limit;
 pub mod router;
 pub mod settings;

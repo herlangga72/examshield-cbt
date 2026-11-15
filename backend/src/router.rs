@@ -40,7 +40,7 @@ mod monitoring_handlers;
 
 use crate::{
     accounts::{
-        handlers::{AccountsState, RepositorySessionAuth},
+        handlers::{AccountsAuth, AccountsState, RepositorySessionAuth},
         AccountRepository,
     },
     attempts::{
@@ -57,6 +57,7 @@ use crate::{
     config::Config,
     error::ApiError,
     exams::handlers::{unix_now_ms, ExamApi, SignedSessionAuth},
+    page_loads::{DatabaseInfo, PageLoadsApi},
     rate_limit::SharedRateLimiter,
     settings::handlers::{SettingsApi, SignedSessionAuth as SettingsSessionAuth},
     storage::{embedded_migrations, migrate::checksum_hex, Store},
@@ -270,6 +271,7 @@ struct Services {
     settings_router: Router,
     student_router: Router,
     monitoring_router: Router,
+    page_loads_router: Router,
     csrf: CsrfPolicy,
 }
 
@@ -302,13 +304,16 @@ impl Services {
             .with_shared_rate_limiter(shared_rate_limiter);
 
         // Account administration authenticates through the async repository
-        // directly, so it never needs the blocking directory bridge.
+        // directly, so it never needs the blocking directory bridge. The same
+        // adapter also serves the page-load reads, so revocation semantics are
+        // identical across every teacher/admin surface.
+        let session_auth: Arc<dyn AccountsAuth> = Arc::new(RepositorySessionAuth::new(
+            repository.clone(),
+            signer.clone(),
+        ));
         let account_router = crate::accounts::handlers::router(AccountsState::new(
             repository.clone(),
-            Arc::new(RepositorySessionAuth::new(
-                repository.clone(),
-                signer.clone(),
-            )),
+            Arc::clone(&session_auth),
             Some(csrf.clone()),
         ));
 
@@ -344,6 +349,17 @@ impl Services {
             SignedSessionTeacherAuth::new(signer.clone(), Arc::clone(&directory), unix_now_ms);
         let teacher_router = TeacherApi::new(store.clone(), teacher_auth, csrf.clone()).router();
 
+        // Authenticated page-load reads close the gap between the static SPA
+        // loads and the combined Rust API. They share the account repository
+        // auth adapter so a disabled or revoked session fails closed here too.
+        let page_loads_router = PageLoadsApi::new(
+            store.clone(),
+            session_auth,
+            config.google_form_url.clone(),
+            DatabaseInfo::turso(),
+        )
+        .router();
+
         // Monitoring reads use the same signed-session authority and Store as
         // the teacher mutations, so revocation and data views stay consistent.
         let monitoring_auth = SignedSessionTeacherAuth::new(signer, directory, unix_now_ms);
@@ -358,6 +374,7 @@ impl Services {
             settings_router,
             student_router,
             monitoring_router,
+            page_loads_router,
             csrf,
         })
     }
@@ -490,7 +507,8 @@ pub fn build_router(state: AppState) -> Router {
             .merge(services.account_router.clone())
             .merge(services.teacher_router.clone())
             .merge(services.student_router.clone())
-            .merge(services.monitoring_router.clone());
+            .merge(services.monitoring_router.clone())
+            .merge(services.page_loads_router.clone());
     }
     let api = api
         .fallback(api_not_found)
