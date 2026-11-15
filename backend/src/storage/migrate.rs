@@ -55,9 +55,23 @@ pub const MIGRATIONS: &[Migration<'static>] = &[
     },
 ];
 
+/// Engine bookkeeping tables that may exist in a fresh hosted Turso database
+/// before this runner has created anything.
+///
+/// The allowlist is exact on purpose: only names proven to be created by the
+/// Turso/libSQL engine itself may be ignored. Anything else, including an
+/// unknown `__turso_internal_*` name, still counts as an application table and
+/// makes the run fail closed.
+const SYSTEM_TABLES: &[&str] = &["__turso_internal_mvcc_meta"];
+
 /// Returns the committed migration set.
 pub fn embedded_migrations() -> &'static [Migration<'static>] {
     MIGRATIONS
+}
+
+/// Whether `name` is engine-owned bookkeeping rather than application schema.
+fn is_system_table(name: &str) -> bool {
+    name.starts_with("sqlite_") || SYSTEM_TABLES.contains(&name)
 }
 
 /// Outcome of one migration run.
@@ -217,16 +231,20 @@ async fn read_ledger(
         .map(Some)
 }
 
+/// Counts tables that represent application schema. Engine-owned tables
+/// (`sqlite_*` and the exact Turso system allowlist) are not our schema.
 async fn managed_table_count(transaction: &Transaction) -> Result<i64, StorageError> {
-    let row = transaction
-        .query_one(
-            "SELECT count(*) AS total FROM sqlite_master \
-             WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-            &[],
-        )
-        .await?
-        .ok_or(StorageError::Internal)?;
-    row.integer("total").ok_or(StorageError::Internal)
+    let rows = transaction
+        .query("SELECT name FROM sqlite_master WHERE type = 'table'", &[])
+        .await?;
+    let mut total = 0i64;
+    for row in &rows {
+        let name = required_text(row, "name")?;
+        if !is_system_table(&name) {
+            total += 1;
+        }
+    }
+    Ok(total)
 }
 
 fn required_text(row: &Row, column: &str) -> Result<String, StorageError> {
@@ -655,6 +673,18 @@ mod tests {
             ]),
             Err(MigrationError::DuplicateVersion("0001_a".to_owned()))
         );
+    }
+
+    #[test]
+    fn system_table_allowlist_is_exact() {
+        assert!(is_system_table("sqlite_sequence"));
+        assert!(is_system_table("__turso_internal_mvcc_meta"));
+        assert!(!is_system_table("__turso_internal_unproven"));
+        assert!(
+            !is_system_table("sqliteXshadow"),
+            "only the reserved `sqlite_` prefix is engine-owned"
+        );
+        assert!(!is_system_table("accounts"));
     }
 
     #[test]

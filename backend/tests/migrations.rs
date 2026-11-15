@@ -622,6 +622,72 @@ async fn unmanaged_existing_schema_fails_closed() {
 }
 
 #[tokio::test]
+async fn turso_internal_metadata_table_is_not_treated_as_unmanaged() {
+    let dir = TempDir::new().expect("temp dir");
+    let store = open_store(&dir).await;
+    // Hosted Turso/libSQL databases expose this engine bookkeeping table before
+    // any application schema exists. It is not application-managed schema.
+    store
+        .execute(
+            "CREATE TABLE __turso_internal_mvcc_meta (id INTEGER PRIMARY KEY)",
+            &[],
+        )
+        .await
+        .expect("create Turso internal metadata table");
+
+    let report = run_migrations(&store, embedded_migrations())
+        .await
+        .expect("proven Turso system table must not block migrations");
+
+    assert_eq!(report.applied.len(), embedded_migrations().len());
+    assert!(table_exists(&store, "accounts").await);
+    assert!(table_exists(&store, "__turso_internal_mvcc_meta").await);
+}
+
+#[tokio::test]
+async fn unproven_turso_internal_like_table_still_fails_closed() {
+    let dir = TempDir::new().expect("temp dir");
+    let store = open_store(&dir).await;
+    store
+        .execute(
+            "CREATE TABLE __turso_internal_unproven (id TEXT NOT NULL)",
+            &[],
+        )
+        .await
+        .expect("create unknown internal-like table");
+
+    let error = run_migrations(&store, embedded_migrations())
+        .await
+        .expect_err("only exact, proven system tables may be ignored");
+    assert_eq!(error, MigrationError::UnmanagedSchema);
+    assert!(!table_exists(&store, "schema_migrations").await);
+}
+
+#[tokio::test]
+async fn turso_internal_metadata_does_not_mask_application_tables() {
+    let dir = TempDir::new().expect("temp dir");
+    let store = open_store(&dir).await;
+    store
+        .execute(
+            "CREATE TABLE __turso_internal_mvcc_meta (id INTEGER PRIMARY KEY)",
+            &[],
+        )
+        .await
+        .expect("create Turso internal metadata table");
+    store
+        .execute("CREATE TABLE rogue (id TEXT NOT NULL)", &[])
+        .await
+        .expect("create unmanaged application table");
+
+    let error = run_migrations(&store, embedded_migrations())
+        .await
+        .expect_err("an unmanaged application table must still fail closed");
+    assert_eq!(error, MigrationError::UnmanagedSchema);
+    assert!(table_exists(&store, "rogue").await);
+    assert!(!table_exists(&store, "schema_migrations").await);
+}
+
+#[tokio::test]
 async fn unknown_applied_migration_is_rejected() {
     let dir = TempDir::new().expect("temp dir");
     let store = open_store(&dir).await;
