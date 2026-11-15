@@ -7,6 +7,11 @@ publish = false
 description = "ExamShield Rust API and SPA host (Task B1 shell)"
 
 [dependencies]
+argon2 = "0.5"
+base64 = "0.22"
+hmac = "0.12"
+rand_core = { version = "0.6", features = ["getrandom"] }
+sha2 = "0.10"
 axum = "0.8"
 libsql = { version = "=0.10.0", default-features = false, features = [
     "remote",
