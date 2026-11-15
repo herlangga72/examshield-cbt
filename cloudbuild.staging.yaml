@@ -1,0 +1,127 @@
+# Staging-only Cloud Build configuration for the Rust API.
+#
+# This file is a template. It is not wired to a trigger and has never been
+# executed. Normal `gcloud builds submit` uses cloudbuild.yaml; this file is
+# selected explicitly with `--config=cloudbuild.staging.yaml` in a dedicated
+# staging project.
+#
+# It never deploys Firebase Hosting, Firestore rules, or any production
+# resource. The static SPA is deployed separately with firebase.staging.json
+# after a human approval gate.
+#
+# Secrets are never accepted as build arguments or command arguments. The
+# runtime service account reads them from Secret Manager at runtime through
+# `--set-secrets`.
+
+substitutions:
+  _REGION: asia-southeast1
+  _SERVICE: examshield-staging
+  _AR_REPO: examshield-staging
+  _RUNTIME_SA: examshield-staging-run
+  _SECRET_PREFIX: staging
+  # Exact browser origin of the staging Hosting site, for example
+  # https://examshield-staging.web.app. Required; empty fails the guard.
+  _STAGING_ORIGIN: ''
+  # Keep image pins in lockstep with Dockerfile and backend/rust-toolchain.toml.
+  _BUN_IMAGE: oven/bun:1.4.2-debian@sha256:4f6e31d1a54d6a3dd312daef655fc998101b5043d52e12592ac293ef04b9bc73
+  _RUST_IMAGE: rust:1.94.1-bookworm@sha256:6ae102bdbf528294bc79ad6e1fae682f6f7c2a6e6621506ba959f9685b308a55
+  _RUNTIME_IMAGE: gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  machineType: E2_HIGHCPU_8
+
+timeout: 3600s
+
+steps:
+  - id: guard-staging-only
+    name: gcr.io/cloud-builders/gcloud
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        if [ "$PROJECT_ID" = "examshield-cbt-2026" ]; then
+          echo "REFUSING: this build must not run in the production project." >&2
+          exit 1
+        fi
+        if [ "${_SERVICE}" != "examshield-staging" ]; then
+          echo "REFUSING: _SERVICE must be examshield-staging." >&2
+          exit 1
+        fi
+        if [ "${_REGION}" != "asia-southeast1" ]; then
+          echo "REFUSING: _REGION must be asia-southeast1." >&2
+          exit 1
+        fi
+        if [ "${_SECRET_PREFIX}" = "prod" ] || [ "${_SECRET_PREFIX}" = "production" ]; then
+          echo "REFUSING: _SECRET_PREFIX must be staging-scoped." >&2
+          exit 1
+        fi
+        case "${_STAGING_ORIGIN}" in
+          https://*) ;;
+          *)
+            echo "REFUSING: _STAGING_ORIGIN must be an https origin." >&2
+            exit 1
+            ;;
+        esac
+        echo "staging guard passed for project ${PROJECT_ID}"
+
+  - id: build-image
+    name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - --build-arg
+      - BUN_IMAGE=${_BUN_IMAGE}
+      - --build-arg
+      - RUST_IMAGE=${_RUST_IMAGE}
+      - --build-arg
+      - RUNTIME_IMAGE=${_RUNTIME_IMAGE}
+      - --tag
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/app:$BUILD_ID
+      - .
+    waitFor: ['guard-staging-only']
+
+  - id: push-image
+    name: gcr.io/cloud-builders/docker
+    args:
+      - push
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/app:$BUILD_ID
+    waitFor: ['build-image']
+
+  - id: deploy-cloud-run
+    name: gcr.io/cloud-builders/gcloud
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        # Firebase Hosting rewrites cannot attach an OIDC token to Cloud Run.
+        # The official Hosting-to-Cloud-Run integration therefore requires the
+        # service to accept unauthenticated invocations. This is acceptable
+        # only for a dedicated staging project with synthetic data; the
+        # application still enforces its own authentication and CSRF checks.
+        gcloud run deploy "${_SERVICE}" \
+          --image="${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/app:$BUILD_ID" \
+          --project="$PROJECT_ID" \
+          --region="${_REGION}" \
+          --platform=managed \
+          --ingress=all \
+          --allow-unauthenticated \
+          --service-account="${_RUNTIME_SA}@$PROJECT_ID.iam.gserviceaccount.com" \
+          --port=8080 \
+          --memory=512Mi \
+          --cpu=1 \
+          --concurrency=80 \
+          --min-instances=0 \
+          --max-instances=3 \
+          --timeout=60 \
+          --cpu-throttling \
+          --labels=app=examshield,environment=staging \
+          --set-env-vars="APP_ENV=production,COOKIE_SECURE=true,ALLOWED_ORIGIN=${_STAGING_ORIGIN}" \
+          --set-secrets="TURSO_DATABASE_URL=${_SECRET_PREFIX}-turso-url:latest,TURSO_AUTH_TOKEN=${_SECRET_PREFIX}-turso-auth-token:latest,SESSION_SECRET=${_SECRET_PREFIX}-session-secret:latest,EXIT_PIN=${_SECRET_PREFIX}-exit-pin:latest" \
+          --quiet
+        gcloud run services describe "${_SERVICE}" \
+          --project="$PROJECT_ID" \
+          --region="${_REGION}" \
+          --format='value(status.latestReadyRevisionName)'
+    waitFor: ['push-image']
