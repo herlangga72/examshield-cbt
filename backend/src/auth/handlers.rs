@@ -22,9 +22,12 @@
 //!   `SessionSigner::verify`, and the cookie builders). The revocation check is
 //!   identical to `SessionSigner::resolve_session`: reload the account, require
 //!   `active`, and require the signed `session_version` to match.
-//! - Login rate limiting is the existing per-instance [`RateLimiter`]. It is a
-//!   compatibility baseline only; a shared multi-instance limiter remains an
-//!   open production gate and is **not** solved here.
+//! - Login rate limiting uses the shared, Turso-backed
+//!   [`SharedRateLimiter`] from [`crate::rate_limit`]. Both the address bucket
+//!   and the address+username bucket are enforced across service instances.
+//!   The limiter is injected explicitly through [`AuthState`]; there is no
+//!   in-memory fallback. If it is not configured, login fails closed with a
+//!   sanitized 503 instead of silently reverting to a per-instance limiter.
 //! - Client addresses come from Axum `ConnectInfo`. Trusted-proxy /
 //!   `X-Forwarded-For` handling remains router/infrastructure work.
 //! - All failures are sanitized: repository and crypto details never reach the
@@ -52,11 +55,11 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use crate::{
     accounts::AccountRepository,
     auth::{
-        cookie, csrf::CsrfPolicy, guards, password, rate_limit, rate_limit::RateLimitDecision,
-        rate_limit::RateLimiter, session::SessionSigner, AccountRecord, AuthConfig, AuthError,
-        SessionUser,
+        cookie, csrf::CsrfPolicy, guards, password, session::SessionSigner, AccountRecord,
+        AuthConfig, AuthError, SessionUser,
     },
     error::ApiError,
+    rate_limit::{RateLimitIdentity, RateLimitOutcome, RateLimitScope, SharedRateLimiter},
 };
 
 /// Body expected by `POST /api/login`.
@@ -110,7 +113,7 @@ pub struct AuthState {
     signer: SessionSigner,
     csrf: CsrfPolicy,
     cookie_secure: bool,
-    rate_limiter: Arc<RateLimiter>,
+    shared_rate_limiter: Option<Arc<SharedRateLimiter>>,
     clock: Arc<dyn Clock>,
 }
 
@@ -124,7 +127,7 @@ impl fmt::Debug for AuthState {
             .field("signer", &self.signer)
             .field("csrf", &"<csrf-policy>")
             .field("cookie_secure", &self.cookie_secure)
-            .field("rate_limiter", &"<rate-limiter>")
+            .field("shared_rate_limiter", &"<shared-rate-limiter>")
             .field("clock", &"<clock>")
             .finish()
     }
@@ -143,7 +146,9 @@ impl AuthState {
             signer,
             csrf,
             cookie_secure,
-            rate_limiter: Arc::new(RateLimiter::new()),
+            // Deliberately no fallback limiter: production wiring must inject
+            // a shared, database-backed limiter (see `WIRING.md`).
+            shared_rate_limiter: None,
             clock: Arc::new(SystemClock),
         }
     }
@@ -169,9 +174,19 @@ impl AuthState {
         self
     }
 
-    /// Shared limiter handle, exposed for diagnostics and integration wiring.
-    pub fn rate_limiter(&self) -> Arc<RateLimiter> {
-        Arc::clone(&self.rate_limiter)
+    /// Injects the shared, database-backed login limiter.
+    ///
+    /// This is the only supported production configuration. Without it, the
+    /// login handler fails closed rather than using a per-instance map that a
+    /// second Cloud Run instance would not observe.
+    pub fn with_shared_rate_limiter(mut self, limiter: Arc<SharedRateLimiter>) -> Self {
+        self.shared_rate_limiter = Some(limiter);
+        self
+    }
+
+    /// The configured shared limiter, if the coordinator wired one.
+    pub fn shared_rate_limiter(&self) -> Option<&SharedRateLimiter> {
+        self.shared_rate_limiter.as_deref()
     }
 
     /// Repository handle, exposed so the coordinator can reuse the same store.
@@ -219,21 +234,27 @@ fn layer_api_headers(router: Router) -> Router {
 /// Ordering follows the documented contract: IP bucket, JSON parse, per-user
 /// bucket, credential check, then token issuance. Malformed JSON is 400 and
 /// every credential failure is the same 401.
+///
+/// A missing shared limiter and any storage failure both deny the request
+/// (503 for storage, 503 for unconfigured state) before credentials are
+/// checked, so a limiter outage can never be used to bypass the limit.
 async fn login(
     State(state): State<AuthState>,
     connect: Result<ConnectInfo<SocketAddr>, ExtensionRejection>,
     body: Bytes,
 ) -> Response {
     let address = client_address(connect);
+    let Some(limiter) = state.shared_rate_limiter.as_deref() else {
+        tracing::error!("login rate limiter is not configured; denying login");
+        return rate_limit_unavailable();
+    };
 
-    let ip_key = rate_limit::login_ip_key(&address);
-    let ip_decision = state.rate_limiter.consume(
-        &ip_key,
-        rate_limit::LOGIN_IP_LIMIT,
-        rate_limit::LOGIN_WINDOW,
-    );
-    if !ip_decision.allowed {
-        return rate_limited(ip_decision);
+    let ip_identity = RateLimitIdentity::new(&address);
+    let ip_outcome = limiter
+        .check(RateLimitScope::LoginByAddress, ip_identity)
+        .await;
+    if !ip_outcome.is_allowed() {
+        return rate_limit_rejected(ip_outcome);
     }
 
     let request: LoginRequest = match serde_json::from_slice(&body) {
@@ -242,14 +263,12 @@ async fn login(
     };
 
     let normalized = password::normalize_username(&request.username);
-    let user_key = rate_limit::login_user_key(&address, &normalized);
-    let user_decision = state.rate_limiter.consume(
-        &user_key,
-        rate_limit::LOGIN_USER_LIMIT,
-        rate_limit::LOGIN_WINDOW,
-    );
-    if !user_decision.allowed {
-        return rate_limited(user_decision);
+    let user_identity = RateLimitIdentity::new(&address).with_resource(&normalized);
+    let user_outcome = limiter
+        .check(RateLimitScope::LoginByUsername, user_identity)
+        .await;
+    if !user_outcome.is_allowed() {
+        return rate_limit_rejected(user_outcome);
     }
 
     let account = match authenticate(&state.repository, &normalized, &request.password).await {
@@ -267,9 +286,20 @@ async fn login(
     };
 
     // Both buckets are cleared only after a fully successful login, matching
-    // the legacy behavior.
-    state.rate_limiter.reset(&ip_key);
-    state.rate_limiter.reset(&user_key);
+    // the legacy behavior. A failed reset is logged without any identity and
+    // never turns a successful credential check into an error.
+    if let Err(error) = limiter
+        .reset(RateLimitScope::LoginByAddress, ip_identity)
+        .await
+    {
+        tracing::warn!(?error, "login address rate-limit reset failed");
+    }
+    if let Err(error) = limiter
+        .reset(RateLimitScope::LoginByUsername, user_identity)
+        .await
+    {
+        tracing::warn!(?error, "login username rate-limit reset failed");
+    }
 
     let user = account.into_session_user();
     let cookie_header = cookie::session_cookie_header(&token, state.cookie_secure);
@@ -413,10 +443,20 @@ fn malformed_request() -> Response {
         .into_response()
 }
 
-fn rate_limited(decision: RateLimitDecision) -> Response {
+fn rate_limit_rejected(outcome: RateLimitOutcome) -> Response {
+    match outcome {
+        RateLimitOutcome::Limited(decision) => rate_limited(decision.retry_after_seconds),
+        // Storage or clock failure: deny rather than allow login.
+        RateLimitOutcome::Unavailable => rate_limit_unavailable(),
+        // `is_allowed` already filtered this case; deny defensively.
+        RateLimitOutcome::Allowed(_) => rate_limit_unavailable(),
+    }
+}
+
+fn rate_limited(retry_after_seconds: u64) -> Response {
     let message = format!(
         "Terlalu banyak percobaan. Coba lagi dalam {} detik.",
-        decision.retry_after_seconds
+        retry_after_seconds
     );
     let mut response = (
         StatusCode::TOO_MANY_REQUESTS,
@@ -424,9 +464,27 @@ fn rate_limited(decision: RateLimitDecision) -> Response {
     )
         .into_response();
 
-    if let Ok(value) = HeaderValue::from_str(&decision.retry_after_seconds.to_string()) {
+    if let Ok(value) = HeaderValue::from_str(&retry_after_seconds.to_string()) {
         response.headers_mut().insert(header::RETRY_AFTER, value);
     }
+    response
+}
+
+/// Fail-closed response when the shared limiter is missing or unavailable.
+///
+/// No internal detail is exposed. `Retry-After` is always present so clients
+/// back off instead of retrying immediately.
+fn rate_limit_unavailable() -> Response {
+    let mut response = (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(
+            json!({ "message": "Layanan autentikasi sementara tidak tersedia. Coba lagi nanti." }),
+        ),
+    )
+        .into_response();
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
     response
 }
 
