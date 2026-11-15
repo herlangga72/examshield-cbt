@@ -3,7 +3,8 @@
 	import { api } from '#lib/teacher-api.js';
 	import { EXAM_POLICY } from '#lib/exam-policy.js';
 	import { formatDuration } from '#lib/exam-timer.js';
-	import { mergeAttemptDelta, nextPollDelay, POLLING_POLICY } from '#lib/polling.js';
+	import { nextPollDelay, POLLING_POLICY } from '#lib/polling.js';
+	import { pollRevisionFeed, REVISION_PAGE_LIMIT } from '#lib/revision-feed.js';
 	import ExtendTimeModal from '#lib/components/ExtendTimeModal.svelte';
 
 	let { data } = $props();
@@ -21,8 +22,9 @@
 	let busyId = $state('');
 	/** @type {any | null} */
 	let extendTarget = $state(null);
-	/** @type {string | null} */
-	let lastSince = null;
+	/** Monotonic revision watermark from a fully drained snapshot or delta. */
+	/** @type {number | null} */
+	let revision = $state(null);
 	let lastFullSync = 0;
 	/** @type {ReturnType<typeof setTimeout> | null} */
 	let pollTimer = null;
@@ -70,8 +72,10 @@
 	}
 
 	/**
-	 * Poll only what changed when possible. A full refresh every minute repairs
-	 * anything a delta might have missed.
+	 * Poll only what changed when possible. A full revision snapshot every
+	 * minute repairs anything a delta might have missed and recovers from a
+	 * reset database. The revision watermark advances only after every page of
+	 * a snapshot or delta has been drained.
 	 * @param {{ full?: boolean }} [options]
 	 */
 	async function refresh({ full = false } = {}) {
@@ -79,23 +83,21 @@
 		loading = true;
 
 		try {
-			const delta = !full && lastSince && Date.now() - lastFullSync < 60000;
-			const query = `/api/attempts?status=open&limit=500${
-				delta ? `&since=${encodeURIComponent(String(lastSince))}` : ''
-			}`;
-			const payload = await api(query);
+			const fullSnapshot = full || revision === null || Date.now() - lastFullSync >= 60000;
+			const result = await pollRevisionFeed({
+				request: (url) => api(url),
+				current: attempts,
+				revision,
+				full: fullSnapshot,
+				keep: isOpenAttempt,
+				limit: REVISION_PAGE_LIMIT
+			});
 
-			if (payload.mode === 'delta') {
-				attempts = mergeAttemptDelta(attempts, payload.attempts, (attempt) =>
-					isOpenAttempt(attempt, payload.serverNow)
-				);
-			} else {
-				attempts = payload.attempts;
-				lastFullSync = Date.now();
-			}
+			attempts = result.attempts;
+			revision = result.revision;
+			if (fullSnapshot) lastFullSync = Date.now();
 
-			lastSince = payload.nextSince ?? null;
-			clockOffset = payload.serverNow - Date.now();
+			clockOffset = result.serverNow - Date.now();
 			lastUpdated = new Date();
 			error = '';
 			pollFailures = 0;
