@@ -25,19 +25,9 @@
 #![cfg(feature = "test-local")]
 #![allow(dead_code, unused_imports)]
 
-#[path = "../src/accounts/mod.rs"]
-mod accounts;
-#[path = "../src/auth/mod.rs"]
-mod auth;
-#[path = "../src/config.rs"]
-mod config;
-#[path = "../src/error.rs"]
-mod error;
-#[path = "../src/storage/mod.rs"]
-mod storage;
+use examshield_backend::{accounts, auth, config, error, storage};
 
-#[path = "../src/accounts/handlers.rs"]
-mod handlers;
+use accounts::handlers;
 
 use std::{future::Future, pin::Pin, sync::Arc};
 
