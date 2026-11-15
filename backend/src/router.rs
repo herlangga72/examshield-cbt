@@ -567,19 +567,38 @@ pub fn build_router(state: AppState) -> Router {
     )
 }
 
-/// Resolves the client address from `X-Forwarded-For` only when the immediate
-/// peer is an explicitly configured trusted proxy.
+/// Resolves the client address from one of two explicit trust contracts:
+///
+/// 1. An edge-authenticated custom header set and overwritten by a load
+///    balancer. Its value is `<client-ip>,<shared secret>`. This is the only
+///    contract that works behind an edge such as an external Application Load
+///    Balancer, where the immediate peer is Google infrastructure rather than
+///    the edge itself.
+/// 2. `X-Forwarded-For`, but only when the immediate peer is an explicitly
+///    configured trusted proxy.
 ///
 /// Forwarding headers are always removed from the request first, so no
 /// downstream handler can accidentally trust a spoofed value. A malformed
-/// header, an absent peer address, or an untrusted peer leaves the socket
-/// address in place. `ConnectInfo` is provided by
+/// header, an absent peer address, a missing or wrong edge secret, or an
+/// untrusted peer leaves the socket address in place. `ConnectInfo` is provided by
 /// `into_make_service_with_connect_info` in production and by tests.
 async fn api_client_ip(
     State(state): State<AppState>,
     mut request: Request,
     next: Next,
 ) -> Response {
+    let edge_header = state.config.trusted_client_ip_header.as_deref();
+    let edge_client = match (edge_header, state.config.trusted_client_ip_secret.as_ref()) {
+        (Some(header), Some(secret)) => {
+            let mut values = request.headers().get_all(header).iter();
+            let first = values.next().and_then(|value| value.to_str().ok());
+            // Duplicate values are ambiguous and therefore untrusted.
+            let only_value = first.filter(|_| values.next().is_none());
+            only_value.and_then(|raw| authenticated_edge_client(raw, secret.expose_secret()))
+        }
+        _ => None,
+    };
+
     let forwarded = request
         .headers()
         .get_all("x-forwarded-for")
@@ -589,6 +608,22 @@ async fn api_client_ip(
         .join(",");
     request.headers_mut().remove("x-forwarded-for");
     request.headers_mut().remove("x-real-ip");
+    request.headers_mut().remove("forwarded");
+    if let Some(header) = edge_header {
+        request.headers_mut().remove(header);
+    }
+
+    if let Some(client) = edge_client {
+        let port = request
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|connect| connect.0.port())
+            .unwrap_or(0);
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::new(client, port)));
+        return next.run(request).await;
+    }
 
     if let Some(peer) = request
         .extensions()
@@ -605,6 +640,31 @@ async fn api_client_ip(
     }
 
     next.run(request).await
+}
+
+/// Parses `<client-ip>,<shared secret>` and compares the secret in constant
+/// time. Any malformed value returns `None`, which leaves the socket peer in
+/// place rather than failing the request open.
+fn authenticated_edge_client(raw: &str, expected_secret: &str) -> Option<IpAddr> {
+    let (address, supplied_secret) = raw.trim().split_once(',')?;
+    if !constant_time_eq(
+        supplied_secret.trim().as_bytes(),
+        expected_secret.as_bytes(),
+    ) {
+        return None;
+    }
+    address.trim().parse::<IpAddr>().ok()
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut difference = 0u8;
+    for (left, right) in left.iter().zip(right.iter()) {
+        difference |= left ^ right;
+    }
+    difference == 0
 }
 
 fn forwarded_client(raw: &str, peer: IpAddr, config: &Config) -> Option<IpAddr> {
@@ -890,5 +950,32 @@ mod tests {
         assert!(clone.is_ready());
         readiness.mark_unavailable();
         assert!(!clone.is_ready());
+    }
+
+    #[test]
+    fn authenticated_edge_client_requires_the_exact_secret() {
+        let secret = "0123456789abcdef0123456789abcdef";
+        assert_eq!(
+            authenticated_edge_client("198.51.100.7,0123456789abcdef0123456789abcdef", secret),
+            Some("198.51.100.7".parse().expect("ip"))
+        );
+        assert_eq!(
+            authenticated_edge_client("198.51.100.7,0123456789abcdef0123456789abcdee", secret),
+            None
+        );
+        assert_eq!(authenticated_edge_client("198.51.100.7", secret), None);
+        assert_eq!(
+            authenticated_edge_client("not-an-ip,0123456789abcdef0123456789abcdef", secret),
+            None
+        );
+        assert_eq!(authenticated_edge_client("198.51.100.7,", secret), None);
+    }
+
+    #[test]
+    fn constant_time_comparison_handles_prefixes_and_length_changes() {
+        assert!(constant_time_eq(b"same", b"same"));
+        assert!(!constant_time_eq(b"same", b"samf"));
+        assert!(!constant_time_eq(b"same", b"same-longer"));
+        assert!(constant_time_eq(b"", b""));
     }
 }

@@ -13,6 +13,10 @@ const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// Hard floor for the HMAC signing secret. Mirrors `auth::session::MIN_SECRET_BYTES`
 /// without making the configuration layer depend on the auth module.
 pub const MIN_SESSION_SECRET_BYTES: usize = 32;
+/// Hard floor for the edge-authenticated client IP header secret. The value is
+/// shared with the load balancer's custom request header, so it must be long
+/// enough to resist guessing if it is ever exposed in configuration tooling.
+pub const MIN_CLIENT_IP_SECRET_BYTES: usize = 32;
 
 /// A configuration value that must never appear in logs or error output.
 #[derive(Clone, PartialEq, Eq)]
@@ -58,6 +62,18 @@ pub enum IpNet {
 }
 
 impl IpNet {
+    /// True for a network that matches every address in its family.
+    ///
+    /// A `/0` trusted proxy range makes every immediate peer a trusted proxy,
+    /// which then makes any client-supplied `X-Forwarded-For` authoritative.
+    /// This is never a safe deployment value.
+    pub fn is_unbounded(self) -> bool {
+        match self {
+            Self::V4 { mask, .. } => mask == 0,
+            Self::V6 { mask, .. } => mask == 0,
+        }
+    }
+
     pub fn contains(self, address: IpAddr) -> bool {
         match (self, normalize_ip(address)) {
             (Self::V4 { base, mask }, IpAddr::V4(address)) => (u32::from(address) & mask) == base,
@@ -197,6 +213,19 @@ pub struct Config {
     pub allowed_origins: Vec<String>,
     /// Immediate peers permitted to supply `X-Forwarded-For`.
     pub trusted_proxies: Vec<IpNet>,
+    /// Optional custom header set and overwritten by a trusted edge load
+    /// balancer. The value is `<client-ip>,<shared secret>`.
+    ///
+    /// This is deliberately not `X-Forwarded-For` or `Forwarded`: those
+    /// headers can be supplied by clients unless a hop is known to overwrite
+    /// them. The edge contract requires an external Application Load Balancer
+    /// custom request header with `{client_ip_address}` and a Cloud Run ingress
+    /// policy that blocks the default `run.app` URL.
+    pub trusted_client_ip_header: Option<String>,
+    /// Shared secret appended to [`Self::trusted_client_ip_header`]. The edge
+    /// overwrites the whole header, so a direct caller cannot forge it without
+    /// the secret even if it reaches the service.
+    pub trusted_client_ip_secret: Option<SecretString>,
     /// Optional supervisor exit PIN. Never logged or serialized.
     pub exit_pin: Option<SecretString>,
     /// Legacy fallback Google Form URL used when the settings row is empty.
@@ -218,6 +247,8 @@ impl Default for Config {
             cookie_secure: true,
             allowed_origins: Vec::new(),
             trusted_proxies: Vec::new(),
+            trusted_client_ip_header: None,
+            trusted_client_ip_secret: None,
             exit_pin: None,
             google_form_url: String::new(),
             production: false,
@@ -248,12 +279,85 @@ pub enum ConfigError {
     MissingDatabase,
     #[error("EXIT_PIN is required to serve")]
     MissingExitPin,
+    #[error("TRUSTED_PROXY_CIDRS must not contain a /0 network")]
+    UnboundedTrustedProxyNetwork,
+    #[error("TRUSTED_CLIENT_IP_HEADER and TRUSTED_PROXY_CIDRS cannot be combined")]
+    ConflictingClientIpSources,
+    #[error("TRUSTED_CLIENT_IP_HEADER requires TRUSTED_CLIENT_IP_SECRET")]
+    TrustedClientIpHeaderWithoutSecret,
+    #[error("TRUSTED_CLIENT_IP_SECRET requires TRUSTED_CLIENT_IP_HEADER")]
+    TrustedClientIpSecretWithoutHeader,
+    #[error("TRUSTED_CLIENT_IP_SECRET must be at least {min} bytes")]
+    WeakTrustedClientIpSecret { min: usize },
+    #[error("TRUSTED_CLIENT_IP_HEADER must be a safe custom header name")]
+    InvalidTrustedClientIpHeader,
+    #[error("TRUSTED_CLIENT_IP_SECRET contains unsupported characters")]
+    InvalidTrustedClientIpSecret,
 }
 
 impl ConfigError {
     fn invalid(name: &'static str, reason: &'static str) -> Self {
         Self::Invalid { name, reason }
     }
+}
+
+/// Validates and normalizes a custom edge header name.
+///
+/// The name must be a private `x-` header so operators cannot accidentally
+/// wire the trust anchor to `Authorization`, `Cookie`, or a standard forwarding
+/// header. Names reserved or overwritten by Google Cloud load balancers are
+/// rejected because they cannot be used as a custom request header.
+fn normalize_trusted_client_ip_header(raw: &str) -> Result<String, ConfigError> {
+    let name = raw.trim().to_ascii_lowercase();
+    if name.len() < 4
+        || !name.starts_with("x-")
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    {
+        return Err(ConfigError::InvalidTrustedClientIpHeader);
+    }
+    const RESERVED: &[&str] = &[
+        "x-forwarded-for",
+        "x-real-ip",
+        "x-user-ip",
+        "x-client-ip",
+        "forwarded",
+        "cdn-loop",
+        "x-google",
+        "x-goog-",
+        "x-gfe",
+        "x-amz-",
+    ];
+    if RESERVED
+        .iter()
+        .any(|reserved| name == *reserved || name.starts_with(reserved))
+    {
+        return Err(ConfigError::InvalidTrustedClientIpHeader);
+    }
+    Ok(name)
+}
+
+/// Validates the shared secret embedded in the edge header.
+///
+/// The secret is part of a comma-separated header value, so commas and
+/// whitespace are rejected to keep parsing unambiguous. Only visible ASCII is
+/// accepted so logging or transport normalization cannot silently change it.
+fn validate_trusted_client_ip_secret(raw: &str) -> Result<&str, ConfigError> {
+    let secret = raw.trim();
+    if secret.len() < MIN_CLIENT_IP_SECRET_BYTES {
+        return Err(ConfigError::WeakTrustedClientIpSecret {
+            min: MIN_CLIENT_IP_SECRET_BYTES,
+        });
+    }
+    if secret.len() > 512
+        || !secret
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && byte != b',')
+    {
+        return Err(ConfigError::InvalidTrustedClientIpSecret);
+    }
+    Ok(secret)
 }
 
 impl Config {
@@ -402,7 +506,27 @@ impl Config {
             for entry in raw.split(',') {
                 proxies.push(IpNet::parse(entry)?);
             }
+            if proxies.iter().any(|proxy| proxy.is_unbounded()) {
+                return Err(ConfigError::UnboundedTrustedProxyNetwork);
+            }
             config.trusted_proxies = proxies;
+        }
+
+        match (
+            vars.get("TRUSTED_CLIENT_IP_HEADER"),
+            vars.get("TRUSTED_CLIENT_IP_SECRET"),
+        ) {
+            (Some(header), Some(secret)) => {
+                if !config.trusted_proxies.is_empty() {
+                    return Err(ConfigError::ConflictingClientIpSources);
+                }
+                config.trusted_client_ip_header = Some(normalize_trusted_client_ip_header(header)?);
+                let secret = validate_trusted_client_ip_secret(secret)?;
+                config.trusted_client_ip_secret = Some(SecretString::new(secret.to_owned()));
+            }
+            (Some(_), None) => return Err(ConfigError::TrustedClientIpHeaderWithoutSecret),
+            (None, Some(_)) => return Err(ConfigError::TrustedClientIpSecretWithoutHeader),
+            (None, None) => {}
         }
 
         if let Some(raw) = vars.get("EXIT_PIN") {
@@ -426,6 +550,29 @@ impl Config {
     /// a [`Config`] without deployment secrets, but serving always needs a
     /// session secret, at least one allowed origin, and a remote database.
     pub fn validate_for_serve(&self) -> Result<(), ConfigError> {
+        if self
+            .trusted_proxies
+            .iter()
+            .any(|proxy| proxy.is_unbounded())
+        {
+            return Err(ConfigError::UnboundedTrustedProxyNetwork);
+        }
+        match (
+            self.trusted_client_ip_header.as_deref(),
+            self.trusted_client_ip_secret.as_ref(),
+        ) {
+            (Some(header), Some(secret)) => {
+                if !self.trusted_proxies.is_empty() {
+                    return Err(ConfigError::ConflictingClientIpSources);
+                }
+                normalize_trusted_client_ip_header(header)?;
+                validate_trusted_client_ip_secret(secret.expose_secret())?;
+            }
+            (Some(_), None) => return Err(ConfigError::TrustedClientIpHeaderWithoutSecret),
+            (None, Some(_)) => return Err(ConfigError::TrustedClientIpSecretWithoutHeader),
+            (None, None) => {}
+        }
+
         let Some(secret) = &self.session_secret else {
             return Err(ConfigError::MissingSessionSecret);
         };
@@ -549,6 +696,113 @@ mod tests {
         assert!(single.contains("203.0.113.9".parse().expect("ip")));
         assert!(!single.contains("203.0.113.10".parse().expect("ip")));
         assert!(IpNet::parse("not-an-ip").is_err());
+    }
+
+    #[test]
+    fn unbounded_trusted_proxy_networks_are_rejected() {
+        let error =
+            Config::from_env_map([("TRUSTED_PROXY_CIDRS", "0.0.0.0/0")]).expect_err("ipv4 /0");
+        assert_eq!(error, ConfigError::UnboundedTrustedProxyNetwork);
+
+        let error = Config::from_env_map([("TRUSTED_PROXY_CIDRS", "::/0")]).expect_err("ipv6 /0");
+        assert_eq!(error, ConfigError::UnboundedTrustedProxyNetwork);
+
+        let mut config = Config {
+            trusted_proxies: vec![IpNet::parse("0.0.0.0/0").expect("parse")],
+            ..Config::default()
+        };
+        assert_eq!(
+            config.validate_for_serve().expect_err("programmatic /0"),
+            ConfigError::UnboundedTrustedProxyNetwork
+        );
+        config.trusted_proxies.clear();
+        config.session_secret = Some(SecretString::new("0123456789abcdef0123456789abcdef"));
+        config.allowed_origins = vec!["https://exam.example.com".to_owned()];
+        config.exit_pin = Some(SecretString::new("Guru-Exit-2468"));
+        config.turso_database_url = Some("libsql://example.turso.io".to_owned());
+        config.turso_auth_token = Some(SecretString::new("token"));
+        config
+            .validate_for_serve()
+            .expect("bounded config remains valid");
+    }
+
+    #[test]
+    fn trusted_client_ip_header_requires_a_strong_secret() {
+        assert_eq!(
+            Config::from_env_map([("TRUSTED_CLIENT_IP_HEADER", "x-examshield-client-ip")])
+                .expect_err("missing secret"),
+            ConfigError::TrustedClientIpHeaderWithoutSecret
+        );
+        assert_eq!(
+            Config::from_env_map([(
+                "TRUSTED_CLIENT_IP_SECRET",
+                "0123456789abcdef0123456789abcdef"
+            )])
+            .expect_err("missing header"),
+            ConfigError::TrustedClientIpSecretWithoutHeader
+        );
+        assert_eq!(
+            Config::from_env_map([
+                ("TRUSTED_CLIENT_IP_HEADER", "x-examshield-client-ip"),
+                ("TRUSTED_CLIENT_IP_SECRET", "too-short"),
+            ])
+            .expect_err("weak secret"),
+            ConfigError::WeakTrustedClientIpSecret {
+                min: MIN_CLIENT_IP_SECRET_BYTES
+            }
+        );
+    }
+
+    #[test]
+    fn trusted_client_ip_header_rejects_forwarding_and_reserved_names() {
+        for header in [
+            "x-forwarded-for",
+            "x-real-ip",
+            "x-client-ip",
+            "forwarded",
+            "authorization",
+            "x-goog-request",
+            "x-examshield_client_ip",
+        ] {
+            assert_eq!(
+                Config::from_env_map([
+                    ("TRUSTED_CLIENT_IP_HEADER", header),
+                    (
+                        "TRUSTED_CLIENT_IP_SECRET",
+                        "0123456789abcdef0123456789abcdef"
+                    ),
+                ])
+                .expect_err(header),
+                ConfigError::InvalidTrustedClientIpHeader
+            );
+        }
+
+        let config = Config::from_env_map([
+            ("TRUSTED_CLIENT_IP_HEADER", "X-ExamShield-Client-IP"),
+            (
+                "TRUSTED_CLIENT_IP_SECRET",
+                "0123456789abcdef0123456789abcdef",
+            ),
+        ])
+        .expect("safe custom header");
+        assert_eq!(
+            config.trusted_client_ip_header.as_deref(),
+            Some("x-examshield-client-ip")
+        );
+    }
+
+    #[test]
+    fn trusted_proxy_cidrs_and_edge_header_are_mutually_exclusive() {
+        let error = Config::from_env_map([
+            ("TRUSTED_PROXY_CIDRS", "10.0.0.0/8"),
+            ("TRUSTED_CLIENT_IP_HEADER", "x-examshield-client-ip"),
+            (
+                "TRUSTED_CLIENT_IP_SECRET",
+                "0123456789abcdef0123456789abcdef",
+            ),
+        ])
+        .expect_err("conflicting sources");
+        assert_eq!(error, ConfigError::ConflictingClientIpSources);
     }
 
     #[test]

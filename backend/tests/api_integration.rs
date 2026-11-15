@@ -47,6 +47,8 @@ const ALLOWED_ORIGIN: &str = "https://exam.example.com";
 const FOREIGN_ORIGIN: &str = "https://attacker.example";
 const EXIT_PIN: &str = "Guru-Exit-2468";
 const GLOBAL_FORM_URL: &str = "https://docs.google.com/forms/d/e/global-fallback/viewform";
+const EDGE_CLIENT_IP_HEADER: &str = "x-examshield-client-ip";
+const EDGE_CLIENT_IP_SECRET: &str = "edge-test-secret-0123456789abcdef";
 const PEER: SocketAddr = SocketAddr::new(
     std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 20, 30, 40)),
     50_000,
@@ -891,6 +893,199 @@ async fn configured_trusted_proxy_supplies_the_forwarded_client_address() {
     assert_eq!(
         last.expect("last response").status,
         StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn edge_authenticated_client_ip_header_supplies_distinct_buckets() {
+    let harness = harness_with_config(Config {
+        session_secret: Some(SecretString::new(SESSION_SECRET)),
+        cookie_secure: false,
+        allowed_origins: vec![ALLOWED_ORIGIN.to_owned()],
+        exit_pin: Some(SecretString::new(EXIT_PIN)),
+        google_form_url: GLOBAL_FORM_URL.to_owned(),
+        trusted_client_ip_header: Some(EDGE_CLIENT_IP_HEADER.to_owned()),
+        trusted_client_ip_secret: Some(SecretString::new(EDGE_CLIENT_IP_SECRET)),
+        ..Config::default()
+    })
+    .await;
+    harness.create_account("guru", Role::Teacher).await;
+
+    // Five distinct authenticated clients must each receive their own address
+    // bucket, so the per-address limit is not reached.
+    for attempt in 0..5 {
+        let edge = format!("198.51.100.{attempt},{EDGE_CLIENT_IP_SECRET}");
+        let reply = send(
+            &harness.app,
+            request(
+                Method::POST,
+                "/api/login",
+                &[(EDGE_CLIENT_IP_HEADER, edge.as_str())],
+                Some(json!({ "username": "guru", "password": "wrong-password" })),
+            ),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "attempt {attempt}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn spoofed_edge_header_without_the_secret_is_ignored() {
+    let harness = harness_with_config(Config {
+        session_secret: Some(SecretString::new(SESSION_SECRET)),
+        cookie_secure: false,
+        allowed_origins: vec![ALLOWED_ORIGIN.to_owned()],
+        exit_pin: Some(SecretString::new(EXIT_PIN)),
+        google_form_url: GLOBAL_FORM_URL.to_owned(),
+        trusted_client_ip_header: Some(EDGE_CLIENT_IP_HEADER.to_owned()),
+        trusted_client_ip_secret: Some(SecretString::new(EDGE_CLIENT_IP_SECRET)),
+        ..Config::default()
+    })
+    .await;
+    harness.create_account("guru", Role::Teacher).await;
+
+    // A client that guesses the header name but not the edge secret must not
+    // be able to rotate its rate-limit identity.
+    for attempt in 0..5 {
+        let spoofed = format!("203.0.113.{attempt},wrong-secret");
+        let reply = send(
+            &harness.app,
+            request(
+                Method::POST,
+                "/api/login",
+                &[(EDGE_CLIENT_IP_HEADER, spoofed.as_str())],
+                Some(json!({ "username": "guru", "password": "wrong-password" })),
+            ),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "attempt {attempt}");
+    }
+
+    let limited = send(
+        &harness.app,
+        request(
+            Method::POST,
+            "/api/login",
+            &[(EDGE_CLIENT_IP_HEADER, "203.0.113.99,wrong-secret")],
+            Some(json!({ "username": "guru", "password": "wrong-password" })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        limited.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        limited.text
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn edge_header_ignores_forwarded_headers_even_when_authenticated() {
+    let harness = harness_with_config(Config {
+        session_secret: Some(SecretString::new(SESSION_SECRET)),
+        cookie_secure: false,
+        allowed_origins: vec![ALLOWED_ORIGIN.to_owned()],
+        exit_pin: Some(SecretString::new(EXIT_PIN)),
+        google_form_url: GLOBAL_FORM_URL.to_owned(),
+        trusted_client_ip_header: Some(EDGE_CLIENT_IP_HEADER.to_owned()),
+        trusted_client_ip_secret: Some(SecretString::new(EDGE_CLIENT_IP_SECRET)),
+        ..Config::default()
+    })
+    .await;
+    harness.create_account("guru", Role::Teacher).await;
+
+    // The authenticated edge header is the only identity source. Rotating a
+    // client-supplied X-Forwarded-For must not create fresh buckets.
+    let edge = format!("198.51.100.7,{EDGE_CLIENT_IP_SECRET}");
+    for attempt in 0..5 {
+        let forwarded = format!("203.0.113.{attempt}");
+        let reply = send(
+            &harness.app,
+            request(
+                Method::POST,
+                "/api/login",
+                &[
+                    (EDGE_CLIENT_IP_HEADER, edge.as_str()),
+                    ("x-forwarded-for", forwarded.as_str()),
+                ],
+                Some(json!({ "username": "guru", "password": "wrong-password" })),
+            ),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "attempt {attempt}");
+    }
+
+    let limited = send(
+        &harness.app,
+        request(
+            Method::POST,
+            "/api/login",
+            &[
+                (EDGE_CLIENT_IP_HEADER, edge.as_str()),
+                ("x-forwarded-for", "203.0.113.99"),
+            ],
+            Some(json!({ "username": "guru", "password": "wrong-password" })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        limited.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        limited.text
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn malformed_authenticated_edge_header_falls_back_to_the_peer() {
+    let harness = harness_with_config(Config {
+        session_secret: Some(SecretString::new(SESSION_SECRET)),
+        cookie_secure: false,
+        allowed_origins: vec![ALLOWED_ORIGIN.to_owned()],
+        exit_pin: Some(SecretString::new(EXIT_PIN)),
+        google_form_url: GLOBAL_FORM_URL.to_owned(),
+        trusted_client_ip_header: Some(EDGE_CLIENT_IP_HEADER.to_owned()),
+        trusted_client_ip_secret: Some(SecretString::new(EDGE_CLIENT_IP_SECRET)),
+        ..Config::default()
+    })
+    .await;
+    harness.create_account("guru", Role::Teacher).await;
+
+    // Correct secret with a non-IP address fails closed to the socket peer,
+    // so rotating the malformed address still shares one bucket.
+    for attempt in 0..5 {
+        let malformed = format!("not-an-ip-{attempt},{EDGE_CLIENT_IP_SECRET}");
+        let reply = send(
+            &harness.app,
+            request(
+                Method::POST,
+                "/api/login",
+                &[(EDGE_CLIENT_IP_HEADER, malformed.as_str())],
+                Some(json!({ "username": "guru", "password": "wrong-password" })),
+            ),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "attempt {attempt}");
+    }
+
+    let limited = send(
+        &harness.app,
+        request(
+            Method::POST,
+            "/api/login",
+            &[(
+                EDGE_CLIENT_IP_HEADER,
+                "still-not-an-ip,edge-test-secret-0123456789abcdef",
+            )],
+            Some(json!({ "username": "guru", "password": "wrong-password" })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        limited.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        limited.text
     );
 }
 
