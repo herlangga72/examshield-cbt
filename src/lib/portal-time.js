@@ -5,6 +5,12 @@
 
 export const PORTAL_TIME_ZONE = 'Asia/Jakarta';
 const PORTAL_OFFSET_HOURS = 7;
+const portalDateFormatter = new Intl.DateTimeFormat('en-CA', {
+	timeZone: PORTAL_TIME_ZONE,
+	year: 'numeric',
+	month: '2-digit',
+	day: '2-digit'
+});
 
 /**
  * @param {Date | number} [now]
@@ -12,12 +18,7 @@ const PORTAL_OFFSET_HOURS = 7;
  */
 export function todayISO(now = new Date()) {
 	const date = now instanceof Date ? now : new Date(now);
-	const parts = new Intl.DateTimeFormat('en-CA', {
-		timeZone: PORTAL_TIME_ZONE,
-		year: 'numeric',
-		month: '2-digit',
-		day: '2-digit'
-	}).formatToParts(date);
+	const parts = portalDateFormatter.formatToParts(date);
 
 	/** @param {string} type */
 	const part = (type) => parts.find((item) => item.type === type)?.value ?? '';
