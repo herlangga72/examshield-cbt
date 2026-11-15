@@ -50,6 +50,15 @@ async fn table_exists(store: &Store, table: &str) -> bool {
     row.integer("total").expect("integer count") > 0
 }
 
+async fn column_exists(store: &Store, table: &str, column: &str) -> bool {
+    store
+        .query(&format!("PRAGMA table_info(\"{table}\")"), &[])
+        .await
+        .expect("inspect table columns")
+        .iter()
+        .any(|row| row.text("name") == Some(column))
+}
+
 async fn applied_at(store: &Store, version: &str) -> String {
     store
         .query_one(
@@ -78,11 +87,12 @@ fn registered_migrations_match_committed_files() {
 
     assert_eq!(
         migrations.len(),
-        2,
-        "both committed migrations are registered"
+        3,
+        "all committed migrations are registered"
     );
     assert_eq!(migrations[0].version, "0001_initial");
     assert_eq!(migrations[1].version, "0002_rate_limits");
+    assert_eq!(migrations[2].version, "0003_monitoring_revision");
     assert_eq!(
         migrations[1].version,
         rate_limit::SCHEMA_VERSION,
@@ -104,6 +114,11 @@ fn registered_migrations_match_committed_files() {
     assert!(migrations[1]
         .sql
         .contains("idx_rate_limit_buckets_window_end"));
+    assert!(migrations[2]
+        .sql
+        .contains("CREATE TABLE monitoring_revision"));
+    assert!(migrations[2].sql.contains("ADD COLUMN revision"));
+    assert!(migrations[2].sql.contains("idx_attempts_revision_id"));
 }
 
 #[tokio::test]
@@ -134,12 +149,14 @@ async fn empty_database_applies_committed_migrations() {
         "logs",
         "settings",
         "rate_limit_buckets",
+        "monitoring_revision",
     ] {
         assert!(
             table_exists(&store, table).await,
             "expected table {table} after migration"
         );
     }
+    assert!(column_exists(&store, "attempts", "revision").await);
     assert_eq!(
         count_rows(&store, "schema_migrations").await,
         migrations.len() as i64
@@ -147,6 +164,7 @@ async fn empty_database_applies_committed_migrations() {
     assert_eq!(count_rows(&store, "accounts").await, 0);
     assert_eq!(count_rows(&store, "exams").await, 0);
     assert_eq!(count_rows(&store, "rate_limit_buckets").await, 0);
+    assert_eq!(count_rows(&store, "monitoring_revision").await, 1);
 
     for migration in migrations {
         let row = store
@@ -166,7 +184,7 @@ async fn empty_database_applies_committed_migrations() {
 }
 
 #[tokio::test]
-async fn upgrade_from_0001_applies_only_0002() {
+async fn upgrade_from_0001_applies_pending_migrations() {
     let dir = TempDir::new().expect("temp dir");
     let store = open_store(&dir).await;
     let migrations = embedded_migrations();
@@ -177,6 +195,8 @@ async fn upgrade_from_0001_applies_only_0002() {
     assert_eq!(initial.applied, vec!["0001_initial".to_owned()]);
     assert_eq!(initial.already_applied, 0);
     assert!(!table_exists(&store, "rate_limit_buckets").await);
+    assert!(!table_exists(&store, "monitoring_revision").await);
+    assert!(!column_exists(&store, "attempts", "revision").await);
 
     let upgraded = run_migrations(&store, migrations)
         .await
@@ -184,11 +204,16 @@ async fn upgrade_from_0001_applies_only_0002() {
 
     assert_eq!(
         upgraded.applied,
-        vec!["0002_rate_limits".to_owned()],
-        "only the pending migration is applied"
+        vec![
+            "0002_rate_limits".to_owned(),
+            "0003_monitoring_revision".to_owned(),
+        ],
+        "only the pending migrations are applied, in order"
     );
     assert_eq!(upgraded.already_applied, 1);
     assert!(table_exists(&store, "rate_limit_buckets").await);
+    assert!(table_exists(&store, "monitoring_revision").await);
+    assert!(column_exists(&store, "attempts", "revision").await);
     assert_eq!(
         count_rows(&store, "schema_migrations").await,
         migrations.len() as i64
@@ -207,6 +232,82 @@ async fn upgrade_from_0001_applies_only_0002() {
             row.text("checksum"),
             Some(checksum_hex(migration.sql).as_str())
         );
+    }
+}
+
+#[tokio::test]
+async fn upgrade_from_0002_applies_only_0003() {
+    let dir = TempDir::new().expect("temp dir");
+    let store = open_store(&dir).await;
+    let migrations = embedded_migrations();
+
+    run_migrations(&store, &migrations[..2])
+        .await
+        .expect("apply 0001 and 0002");
+    assert!(table_exists(&store, "rate_limit_buckets").await);
+    assert!(!table_exists(&store, "monitoring_revision").await);
+    assert!(!column_exists(&store, "attempts", "revision").await);
+
+    let upgraded = run_migrations(&store, migrations)
+        .await
+        .expect("upgrade an existing 0002 database");
+
+    assert_eq!(
+        upgraded.applied,
+        vec!["0003_monitoring_revision".to_owned()]
+    );
+    assert_eq!(upgraded.already_applied, 2);
+    assert!(table_exists(&store, "monitoring_revision").await);
+    assert!(column_exists(&store, "attempts", "revision").await);
+    assert_eq!(count_rows(&store, "monitoring_revision").await, 1);
+    assert_eq!(
+        count_rows(&store, "schema_migrations").await,
+        migrations.len() as i64
+    );
+}
+
+#[tokio::test]
+async fn monitoring_revision_migration_is_locally_valid() {
+    let dir = TempDir::new().expect("temp dir");
+    let store = open_store(&dir).await;
+
+    let migration = &embedded_migrations()[2];
+    let statements = split_statements(migration.sql)
+        .expect("the committed monitoring revision SQL must split cleanly");
+    assert_eq!(
+        statements.len(),
+        8,
+        "expected ALTER, counter table, seed, four triggers, and index: {statements:#?}"
+    );
+
+    run_migrations(&store, embedded_migrations())
+        .await
+        .expect("apply committed migrations");
+
+    assert!(column_exists(&store, "attempts", "revision").await);
+    let counter = store
+        .query_one("SELECT revision FROM monitoring_revision WHERE id = 1", &[])
+        .await
+        .expect("read revision counter")
+        .expect("counter row");
+    assert_eq!(counter.integer("revision"), Some(0));
+
+    for trigger in [
+        "attempts_assign_revision_after_insert",
+        "attempts_reject_revision_edit",
+        "attempts_assign_revision_after_update",
+        "attempts_reject_delete",
+    ] {
+        let row = store
+            .query_one(
+                "SELECT count(*) AS total FROM sqlite_master \
+                 WHERE type = 'trigger' AND name = ?1",
+                &[SqlValue::Text(trigger.to_owned())],
+            )
+            .await
+            .expect("inspect triggers")
+            .expect("count row");
+        assert_eq!(row.integer("total"), Some(1), "expected trigger {trigger}");
     }
 }
 
@@ -394,6 +495,7 @@ async fn modified_0002_content_with_same_version_is_rejected() {
             version: "0002_rate_limits",
             sql: "CREATE TABLE rate_limit_buckets (bucket_hash TEXT);\n-- edited after apply\n",
         },
+        migrations[2],
     ];
     let error = run_migrations(&store, &edited)
         .await
@@ -403,6 +505,34 @@ async fn modified_0002_content_with_same_version_is_rejected() {
         MigrationError::ChecksumMismatch("0002_rate_limits".to_owned())
     );
     assert!(table_exists(&store, "rate_limit_buckets").await);
+}
+
+#[tokio::test]
+async fn modified_0003_content_with_same_version_is_rejected() {
+    let dir = TempDir::new().expect("temp dir");
+    let store = open_store(&dir).await;
+    let migrations = embedded_migrations();
+    run_migrations(&store, migrations)
+        .await
+        .expect("initial apply");
+
+    let edited = [
+        migrations[0],
+        migrations[1],
+        Migration {
+            version: "0003_monitoring_revision",
+            sql: "CREATE TABLE monitoring_revision (id INTEGER PRIMARY KEY);\n-- edited after apply\n",
+        },
+    ];
+    let error = run_migrations(&store, &edited)
+        .await
+        .expect_err("edited migration content must be rejected");
+    assert_eq!(
+        error,
+        MigrationError::ChecksumMismatch("0003_monitoring_revision".to_owned())
+    );
+    assert!(table_exists(&store, "monitoring_revision").await);
+    assert!(column_exists(&store, "attempts", "revision").await);
 }
 
 #[tokio::test]
@@ -590,8 +720,10 @@ async fn concurrent_runners_apply_migrations_exactly_once() {
         count_rows(&first_store, "schema_migrations").await,
         migrations.len() as i64
     );
-    for table in ["accounts", "rate_limit_buckets"] {
+    for table in ["accounts", "rate_limit_buckets", "monitoring_revision"] {
         assert!(table_exists(&first_store, table).await);
         assert!(table_exists(&second_store, table).await);
     }
+    assert!(column_exists(&first_store, "attempts", "revision").await);
+    assert!(column_exists(&second_store, "attempts", "revision").await);
 }
