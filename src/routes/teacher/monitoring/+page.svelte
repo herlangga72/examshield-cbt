@@ -262,7 +262,7 @@
 			<h1 class="text-xl sm:text-2xl font-bold text-slate-800">Pengawasan Langsung</h1>
 			<p class="text-sm text-slate-500">
 				{activeCount} sesi aktif{expiredCount > 0 ? `, ${expiredCount} waktu habis` : ''}. Diperbarui
-				otomatis, 5 detik saat halaman aktif.
+				otomatis, {POLLING_POLICY.teacherActiveMs / 1000} detik saat halaman aktif.
 			</p>
 		</div>
 		<button
