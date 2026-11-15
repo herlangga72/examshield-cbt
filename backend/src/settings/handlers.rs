@@ -352,7 +352,7 @@ async fn get_settings<A: SettingsAuth>(
 ) -> Response {
     let actor = match resolve_actor(&api, &headers) {
         Ok(actor) => actor,
-        Err(response) => return response,
+        Err(_) => return internal_failure(),
     };
     match api.settings.get_teacher(actor.as_ref()).await {
         Ok(page) => json_response(StatusCode::OK, page),
@@ -367,13 +367,13 @@ async fn post_settings<A: SettingsAuth>(
 ) -> Response {
     let actor = match resolve_actor(&api, &headers) {
         Ok(actor) => actor,
-        Err(response) => return response,
+        Err(_) => return internal_failure(),
     };
     if let Err(_denied) = require_teacher(actor.as_ref()) {
         return settings_failure(SettingsError::TeacherRequired);
     }
-    if let Err(response) = check_mutation_csrf(&api, &headers) {
-        return response;
+    if let Err(error) = check_mutation_csrf(&api, &headers) {
+        return csrf_failure(error);
     }
     let Json(body) = match payload {
         Ok(payload) => payload,
@@ -391,7 +391,7 @@ async fn get_admin_settings<A: SettingsAuth>(
 ) -> Response {
     let actor = match resolve_actor(&api, &headers) {
         Ok(actor) => actor,
-        Err(response) => return response,
+        Err(_) => return internal_failure(),
     };
     match api.settings.get_admin(actor.as_ref()).await {
         Ok(page) => json_response(StatusCode::OK, page),
@@ -406,13 +406,13 @@ async fn post_admin_settings<A: SettingsAuth>(
 ) -> Response {
     let actor = match resolve_actor(&api, &headers) {
         Ok(actor) => actor,
-        Err(response) => return response,
+        Err(_) => return internal_failure(),
     };
     if let Err(_denied) = require_superadmin(actor.as_ref()) {
         return settings_failure(SettingsError::SuperadminRequired);
     }
-    if let Err(response) = check_mutation_csrf(&api, &headers) {
-        return response;
+    if let Err(error) = check_mutation_csrf(&api, &headers) {
+        return csrf_failure(error);
     }
     let Json(body) = match payload {
         Ok(payload) => payload,
@@ -431,7 +431,7 @@ async fn get_logs<A: SettingsAuth>(
 ) -> Response {
     let actor = match resolve_actor(&api, &headers) {
         Ok(actor) => actor,
-        Err(response) => return response,
+        Err(_) => return internal_failure(),
     };
     let limit = query_param(&uri, "limit");
     match api.audit.list_logs(actor.as_ref(), limit.as_deref()).await {
@@ -446,7 +446,7 @@ async fn get_violations<A: SettingsAuth>(
 ) -> Response {
     let actor = match resolve_actor(&api, &headers) {
         Ok(actor) => actor,
-        Err(response) => return response,
+        Err(_) => return internal_failure(),
     };
     match api.audit.violations(actor.as_ref()).await {
         Ok(page) => json_response(StatusCode::OK, page),
@@ -457,12 +457,12 @@ async fn get_violations<A: SettingsAuth>(
 fn resolve_actor<A: SettingsAuth>(
     api: &SettingsApi<A>,
     headers: &HeaderMap,
-) -> Result<Option<SessionUser>, Response> {
+) -> Result<Option<SessionUser>, AuthBackendError> {
     api.auth
         .resolve_actor(headers)
         .map_err(|_: AuthBackendError| {
             error!("settings authorization backend unavailable; failing closed");
-            internal_failure()
+            AuthBackendError::unavailable()
         })
 }
 
@@ -472,16 +472,15 @@ fn resolve_actor<A: SettingsAuth>(
 /// standalone and must not rely on that wiring. The check is only reached after
 /// the session has been authenticated, so an anonymous mutation still receives
 /// the documented 401 rather than a CSRF 403.
-fn check_mutation_csrf<A>(api: &SettingsApi<A>, headers: &HeaderMap) -> Result<(), Response> {
+fn check_mutation_csrf<A>(api: &SettingsApi<A>, headers: &HeaderMap) -> Result<(), CsrfError> {
     let origin = header_str(headers, header::ORIGIN);
     let referer = header_str(headers, header::REFERER);
     let sec_fetch_site = header_str(headers, HeaderName::from_static("sec-fetch-site"));
     api.csrf
         .check("POST", origin, referer, sec_fetch_site)
-        .map_err(csrf_failure)
 }
 
-fn header_str<'a>(headers: &'a HeaderMap, name: HeaderName) -> Option<&'a str> {
+fn header_str(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     headers.get(name).and_then(|value| value.to_str().ok())
 }
 
