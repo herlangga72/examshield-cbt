@@ -11,6 +11,16 @@ export function createFileDatabase(dataDir) {
 
 	/** @type {{ accounts:any[], exams:any[], logs:any[], attempts:any[], settings:any } | null} */
 	let state = null;
+	/** @type {Map<any, any>} */
+	const attemptsById = new Map();
+
+	function indexAttempts() {
+		attemptsById.clear();
+		for (const attempt of state?.attempts ?? []) {
+			// Match Array.find's first-match behavior if legacy data has duplicates.
+			if (!attemptsById.has(attempt.id)) attemptsById.set(attempt.id, attempt);
+		}
+	}
 
 	/** @param {any} attempt */
 	function attemptStatus(attempt) {
@@ -90,10 +100,12 @@ export function createFileDatabase(dataDir) {
 				attempts: [],
 				settings: defaultSettings()
 			};
+			indexAttempts();
 			persist();
 			return;
 		}
 
+		indexAttempts();
 		let changed = false;
 		if (state.accounts.length === 0) {
 			state.accounts = await buildSeedAccounts();
@@ -271,7 +283,7 @@ export function createFileDatabase(dataDir) {
 		 * @param {string} id
 		 */
 		async findAttemptStatus(id) {
-			const attempt = state?.attempts.find((item) => item.id === id);
+			const attempt = attemptsById.get(id);
 			return attempt ? attemptStatus(attempt) : null;
 		},
 
@@ -302,7 +314,9 @@ export function createFileDatabase(dataDir) {
 		/** @param {any} attempt */
 		async createAttempt(attempt) {
 			if (!state) throw new Error('Database belum siap.');
-			state.attempts.push({ ...attempt });
+			const entry = { ...attempt };
+			state.attempts.push(entry);
+			if (!attemptsById.has(entry.id)) attemptsById.set(entry.id, entry);
 			persist();
 			return { ...attempt };
 		},
@@ -322,6 +336,7 @@ export function createFileDatabase(dataDir) {
 			if (!patch) return { ...attempt };
 
 			Object.assign(attempt, patch);
+			if (Object.prototype.hasOwnProperty.call(patch, 'id')) indexAttempts();
 			persist();
 			return { ...attempt };
 		},
