@@ -20,6 +20,7 @@
 //!   database connections cannot concurrently remove the last active
 //!   superadmin.
 
+pub mod handlers;
 pub mod repository;
 
 pub use repository::AccountRepository;

@@ -7,11 +7,13 @@
 
 pub mod accounts;
 pub mod attempts;
+pub mod audit;
 pub mod auth;
 pub mod config;
 pub mod error;
 pub mod exams;
 pub mod router;
+pub mod settings;
 pub mod storage;
 
 pub use config::Config;
