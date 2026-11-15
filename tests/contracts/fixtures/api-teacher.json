@@ -1,0 +1,361 @@
+{
+  "name": "teacher page loads, dashboard, logs and admin bootstrap policy",
+  "description": "Synthetic legacy contract cases for existing server-load shapes, teacher dashboard/log payloads and the restricted admin load.",
+  "cases": [
+    {
+      "id": "teacher-exams-page-load",
+      "method": "GET",
+      "path": "/teacher/exams/__data.json",
+      "role": "teacher",
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "decodeData": true,
+      "response": {
+        "exams": {
+          "$arrayContaining": [
+            {
+              "id": "exam_default",
+              "subject": "Informatika & Komputer",
+              "date": "{{isoDate}}",
+              "startTime": "07:00",
+              "endTime": "16:00",
+              "duration": 60,
+              "hasForm": true,
+              "pin": "1357",
+              "url": "",
+              "usesGlobalUrl": true
+            }
+          ]
+        },
+        "today": "{{isoDate}}"
+      },
+      "capture": { "today": "today" }
+    },
+    {
+      "id": "teacher-create-today-exam",
+      "method": "POST",
+      "path": "/api/exams",
+      "role": "teacher",
+      "request": {
+        "subject": "Contract Sejarah",
+        "date": "{{today}}",
+        "startTime": "00:00",
+        "endTime": "23:59",
+        "duration": 60,
+        "pin": "3141",
+        "url": ""
+      },
+      "status": 201,
+      "capture": { "examId": "id" }
+    },
+    {
+      "id": "teacher-created-student-attempt",
+      "method": "POST",
+      "path": "/api/exams/{{examId}}/unlock",
+      "role": "public",
+      "request": {
+        "pin": "3141",
+        "studentName": "Siswa Dashboard Sintetis",
+        "nisn": "SYNTH-0200",
+        "clientId": "device-eta-0007"
+      },
+      "status": 200,
+      "capture": { "attemptId": "attempt.id" }
+    },
+    {
+      "id": "teacher-created-violation",
+      "method": "POST",
+      "path": "/api/attempts/{{attemptId}}/violations",
+      "role": "public",
+      "request": { "clientId": "device-eta-0007", "reason": "Pindah tab" },
+      "status": 200,
+      "response": {
+        "ok": true,
+        "violations": 1,
+        "strikes": 1,
+        "shouldLock": false
+      }
+    },
+    {
+      "id": "logs-list",
+      "method": "GET",
+      "path": "/api/logs?limit=10",
+      "role": "teacher",
+      "status": 200,
+      "response": {
+        "logs": {
+          "$arrayContaining": [
+            {
+              "id": "{{anyString}}",
+              "kind": "violation",
+              "studentName": "Siswa Dashboard Sintetis",
+              "nisn": "SYNTH-0200",
+              "subject": "Contract Sejarah",
+              "violationType": "Pindah tab",
+              "totalViolations": 1,
+              "attemptId": "{{attemptId}}",
+              "createdAt": "{{isoTimestamp}}",
+              "timestamp": "{{anyString}}"
+            }
+          ]
+        },
+        "limit": 10
+      }
+    },
+    {
+      "id": "logs-limit-lower-clamp",
+      "method": "GET",
+      "path": "/api/logs?limit=0",
+      "role": "teacher",
+      "status": 200,
+      "response": {
+        "logs": { "$arrayOf": { "kind": "{{anyString}}" } },
+        "limit": 1
+      }
+    },
+    {
+      "id": "logs-limit-upper-clamp",
+      "method": "GET",
+      "path": "/api/logs?limit=9999",
+      "role": "teacher",
+      "status": 200,
+      "response": { "limit": 1000 }
+    },
+    {
+      "id": "teacher-dashboard-page-load",
+      "method": "GET",
+      "path": "/teacher/__data.json",
+      "role": "teacher",
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "decodeNodes": true,
+      "response": [
+        null,
+        {
+          "user": {
+            "id": "{{anyString}}",
+            "username": "contract-guru",
+            "role": "teacher"
+          },
+          "loginScreen": false,
+          "pathname": "/teacher"
+        },
+        {
+          "dashboard": {
+            "stats": {
+              "activeCount": "{{anyNumber}}",
+              "finishedToday": "{{anyNumber}}",
+              "expiredCount": "{{anyNumber}}",
+              "violationsToday": "{{anyNumber}}",
+              "completionRate": "{{anyNumber}}"
+            },
+            "attentionAttempts": {
+              "$arrayOf": {
+                "id": "{{anyString}}",
+                "examId": "{{anyString}}",
+                "subject": "{{anyString}}",
+                "studentName": "{{anyString}}",
+                "nisn": "{{anyString}}",
+                "status": "{{anyString}}",
+                "deadline": "{{unixMs}}",
+                "remainingSeconds": "{{anyNumber}}",
+                "strikes": "{{anyNumber}}",
+                "violations": "{{anyNumber}}",
+                "endedAt": "{{any}}"
+              }
+            },
+            "activeAttempts": {
+              "$arrayContaining": [
+                {
+                  "id": "{{attemptId}}",
+                  "examId": "{{examId}}",
+                  "studentName": "Siswa Dashboard Sintetis",
+                  "nisn": "SYNTH-0200",
+                  "status": "active",
+                  "strikes": 1,
+                  "violations": 1
+                }
+              ]
+            },
+            "examProgress": {
+              "$arrayContaining": [
+                {
+                  "examId": "{{examId}}",
+                  "subject": "Contract Sejarah",
+                  "date": "{{today}}",
+                  "startTime": "00:00",
+                  "endTime": "23:59",
+                  "examMissing": false,
+                  "active": 1,
+                  "finished": 0,
+                  "expired": 0,
+                  "total": 1,
+                  "completionRate": 0
+                }
+              ]
+            },
+            "todayExams": {
+              "$arrayContaining": [
+                {
+                  "examId": "{{examId}}",
+                  "subject": "Contract Sejarah",
+                  "startTime": "00:00",
+                  "endTime": "23:59",
+                  "duration": 60,
+                  "state": "running"
+                }
+              ]
+            },
+            "recentLogs": {
+              "$arrayContaining": [
+                {
+                  "id": "{{anyString}}",
+                  "kind": "violation",
+                  "studentName": "Siswa Dashboard Sintetis",
+                  "nisn": "SYNTH-0200",
+                  "subject": "Contract Sejarah",
+                  "violationType": "Pindah tab",
+                  "timestamp": "{{anyString}}",
+                  "createdAt": "{{isoTimestamp}}"
+                }
+              ]
+            },
+            "today": "{{today}}",
+            "serverNow": "{{unixMs}}"
+          },
+          "serverNow": "{{unixMs}}",
+          "today": "{{today}}"
+        }
+      ]
+    },
+    {
+      "id": "monitoring-page-load",
+      "method": "GET",
+      "path": "/teacher/monitoring/__data.json",
+      "role": "teacher",
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "decodeData": true,
+      "response": {
+        "active": {
+          "$arrayContaining": [
+            {
+              "id": "{{attemptId}}",
+              "status": "active",
+              "unlockCode": "{{unlockCode}}"
+            }
+          ]
+        },
+        "serverNow": "{{unixMs}}"
+      }
+    },
+    {
+      "id": "settings-page-load",
+      "method": "GET",
+      "path": "/teacher/settings/__data.json",
+      "role": "teacher",
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "decodeData": true,
+      "response": {
+        "settings": { "webhookUrl": "" },
+        "policy": {
+          "strikesBeforeLockdown": 3,
+          "awayIgnoreMs": 1200,
+          "awayLockMs": 6000,
+          "maxViolationReasonLength": 200,
+          "attemptResumeGraceMs": 1500,
+          "violationDedupeMs": 3000
+        }
+      }
+    },
+    {
+      "id": "violations-page-load",
+      "method": "GET",
+      "path": "/teacher/violations/__data.json",
+      "role": "teacher",
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "decodeData": true,
+      "response": {
+        "logs": {
+          "$arrayContaining": [
+            {
+              "kind": "violation",
+              "studentName": "Siswa Dashboard Sintetis",
+              "nisn": "SYNTH-0200"
+            }
+          ]
+        },
+        "logLimit": 500,
+        "truncated": false
+      }
+    },
+    {
+      "id": "admin-page-load-teacher-restricted",
+      "method": "GET",
+      "path": "/admin/__data.json",
+      "role": "teacher",
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "decodeData": true,
+      "response": {
+        "user": {
+          "id": "{{anyString}}",
+          "username": "contract-guru",
+          "role": "teacher"
+        },
+        "accounts": [],
+        "settings": null,
+        "database": null
+      }
+    },
+    {
+      "id": "admin-page-load-superadmin",
+      "method": "GET",
+      "path": "/admin/__data.json",
+      "role": "superadmin",
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "decodeData": true,
+      "response": {
+        "user": {
+          "id": "{{anyString}}",
+          "username": "contract-admin",
+          "role": "superadmin"
+        },
+        "accounts": {
+          "$arrayContaining": [
+            {
+              "username": "contract-guru",
+              "role": "teacher"
+            },
+            {
+              "username": "contract-admin",
+              "role": "superadmin"
+            }
+          ]
+        },
+        "settings": {
+          "googleFormUrl": "https://docs.google.com/forms/d/e/CONTRACT_SYNTHETIC/viewform",
+          "webhookUrl": ""
+        },
+        "database": {
+          "driver": "file",
+          "dataDir": "{{anyString}}",
+          "driverOverride": "file",
+          "firebaseConfigured": false
+        }
+      },
+      "absent": ["accounts[].passwordHash"]
+    },
+    {
+      "id": "monitoring-page-redirects-anonymous",
+      "method": "GET",
+      "path": "/teacher/monitoring",
+      "role": "public",
+      "status": 303,
+      "headers": { "location": "/teacher/login?next=%2Fteacher%2Fmonitoring" }
+    }
+  ]
+}

@@ -1,0 +1,300 @@
+{
+  "name": "auth, session and role boundaries",
+  "description": "Synthetic legacy contract cases for login, logout, cookie attributes, role denial and login rate limiting.",
+  "cases": [
+    {
+      "id": "public-exam-list",
+      "method": "GET",
+      "path": "/api/exams",
+      "role": "public",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "cache-control": "no-store"
+      },
+      "response": {
+        "exams": {
+          "$arrayContaining": [
+            {
+              "id": "exam_default",
+              "subject": "Informatika & Komputer",
+              "date": "{{isoDate}}",
+              "startTime": "07:00",
+              "endTime": "16:00",
+              "duration": 60,
+              "hasForm": true
+            }
+          ]
+        }
+      },
+      "absent": ["exams[].pin", "exams[].url", "exams[].usesGlobalUrl"]
+    },
+    {
+      "id": "public-page-load-exam-list",
+      "method": "GET",
+      "path": "/__data.json",
+      "role": "public",
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "decodeData": true,
+      "response": {
+        "exams": {
+          "$arrayContaining": [
+            {
+              "id": "exam_default",
+              "subject": "Informatika & Komputer",
+              "date": "{{isoDate}}",
+              "startTime": "07:00",
+              "endTime": "16:00",
+              "duration": 60,
+              "hasForm": true
+            }
+          ]
+        }
+      },
+      "absent": ["exams[].pin", "exams[].url"]
+    },
+    {
+      "id": "teacher-page-redirects-when-anonymous",
+      "method": "GET",
+      "path": "/teacher",
+      "role": "public",
+      "status": 303,
+      "headers": { "location": "/teacher/login?next=%2Fteacher" },
+      "note": "UI guard is convenience only; every API route enforces its own role."
+    },
+    {
+      "id": "login-page-load-default-next",
+      "method": "GET",
+      "path": "/teacher/login/__data.json",
+      "role": "public",
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "decodeData": true,
+      "response": { "next": "/teacher" }
+    },
+    {
+      "id": "login-page-load-safe-next",
+      "method": "GET",
+      "path": "/teacher/login/__data.json?next=%2Fteacher%2Fmonitoring%3Fstatus%3Dopen",
+      "role": "public",
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "decodeData": true,
+      "response": { "next": "/teacher/monitoring?status=open" }
+    },
+    {
+      "id": "login-malformed-json",
+      "method": "POST",
+      "path": "/api/login",
+      "role": "public",
+      "rawBody": "{",
+      "status": 400,
+      "headers": { "content-type": "application/json" },
+      "response": { "message": "Format permintaan tidak valid." }
+    },
+    {
+      "id": "login-wrong-password",
+      "method": "POST",
+      "path": "/api/login",
+      "role": "public",
+      "request": { "username": "contract-guru", "password": "not-the-password" },
+      "status": 401,
+      "headers": { "content-type": "application/json" },
+      "response": { "message": "Username atau Password Guru Salah!" }
+    },
+    {
+      "id": "login-teacher-success",
+      "method": "POST",
+      "path": "/api/login",
+      "role": "public",
+      "request": { "username": "contract-guru", "password": "ContractGuru!23" },
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "set-cookie": "{{regex:__session=[^;]+; Max-Age=43200; Path=/; HttpOnly; SameSite=Lax}}"
+      },
+      "response": {
+        "ok": true,
+        "user": {
+          "id": "{{anyString}}",
+          "username": "contract-guru",
+          "role": "teacher"
+        }
+      },
+      "capture": { "teacherId": "user.id" },
+      "captureCookie": "teacher",
+      "note": "Secure is applied when NODE_ENV=production; the isolated harness sets COOKIE_SECURE=false for HTTP."
+    },
+    {
+      "id": "teacher-list-includes-pin-and-url",
+      "method": "GET",
+      "path": "/api/exams",
+      "role": "teacher",
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "response": {
+        "exams": {
+          "$arrayContaining": [
+            {
+              "id": "exam_default",
+              "pin": "1357",
+              "url": "",
+              "usesGlobalUrl": true,
+              "hasForm": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "public-logs-denied",
+      "method": "GET",
+      "path": "/api/logs",
+      "role": "public",
+      "status": 401,
+      "headers": { "content-type": "application/json" },
+      "response": { "message": "Akses guru diperlukan." }
+    },
+    {
+      "id": "teacher-cannot-read-admin-accounts",
+      "method": "GET",
+      "path": "/api/admin/accounts",
+      "role": "teacher",
+      "status": 403,
+      "headers": { "content-type": "application/json" },
+      "response": { "message": "Akses superadmin diperlukan." }
+    },
+    {
+      "id": "teacher-cannot-write-admin-settings",
+      "method": "POST",
+      "path": "/api/admin/settings",
+      "role": "teacher",
+      "request": { "googleFormUrl": "https://docs.google.com/forms/d/e/CONTRACT_CHANGED/viewform" },
+      "status": 403,
+      "headers": { "content-type": "application/json" },
+      "response": { "message": "Akses superadmin diperlukan." }
+    },
+    {
+      "id": "logout-teacher",
+      "method": "POST",
+      "path": "/api/logout",
+      "role": "teacher",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "set-cookie": "{{contains:__session=; Max-Age=0; Path=/}}"
+      },
+      "response": { "ok": true },
+      "clearCookie": "teacher"
+    },
+    {
+      "id": "logs-denied-after-logout",
+      "method": "GET",
+      "path": "/api/logs",
+      "role": "public",
+      "status": 401,
+      "headers": { "content-type": "application/json" },
+      "response": { "message": "Akses guru diperlukan." }
+    },
+    {
+      "id": "login-superadmin-success",
+      "method": "POST",
+      "path": "/api/login",
+      "role": "public",
+      "request": { "username": "contract-admin", "password": "ContractAdmin!23" },
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "set-cookie": "{{contains:__session=}}"
+      },
+      "response": {
+        "ok": true,
+        "user": {
+          "id": "{{anyString}}",
+          "username": "contract-admin",
+          "role": "superadmin"
+        }
+      },
+      "captureCookie": "superadmin"
+    },
+    {
+      "id": "create-account-for-disabled-login",
+      "method": "POST",
+      "path": "/api/admin/accounts",
+      "role": "superadmin",
+      "request": {
+        "username": "contract-disabled",
+        "password": "DisabledPass!23",
+        "role": "teacher"
+      },
+      "status": 201,
+      "headers": { "content-type": "application/json" },
+      "response": {
+        "account": {
+          "id": "{{anyString}}",
+          "username": "contract-disabled",
+          "role": "teacher",
+          "active": true,
+          "createdAt": "{{isoTimestamp}}",
+          "updatedAt": "{{isoTimestamp}}"
+        }
+      },
+      "capture": { "disabledAccountId": "account.id" },
+      "absent": ["account.passwordHash", "account.sessionVersion"]
+    },
+    {
+      "id": "disable-account",
+      "method": "PATCH",
+      "path": "/api/admin/accounts/{{disabledAccountId}}",
+      "role": "superadmin",
+      "request": { "active": false },
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "response": {
+        "account": {
+          "id": "{{disabledAccountId}}",
+          "username": "contract-disabled",
+          "active": false
+        }
+      },
+      "absent": ["account.passwordHash"]
+    },
+    {
+      "id": "login-disabled-account",
+      "method": "POST",
+      "path": "/api/login",
+      "role": "public",
+      "request": { "username": "contract-disabled", "password": "DisabledPass!23" },
+      "status": 401,
+      "headers": { "content-type": "application/json" },
+      "response": { "message": "Username atau Password Guru Salah!" }
+    },
+    {
+      "id": "unknown-api-is-html-404-in-legacy-service",
+      "method": "GET",
+      "path": "/api/nonexistent",
+      "role": "public",
+      "status": 404,
+      "headers": { "content-type": "text/html" },
+      "note": "Intentional compatibility change: the Rust service must return JSON 404 for unknown /api paths."
+    },
+    {
+      "id": "login-rate-limit",
+      "method": "POST",
+      "path": "/api/login",
+      "role": "public",
+      "request": { "username": "contract-missing", "password": "wrong-password" },
+      "times": 6,
+      "status": 429,
+      "headers": {
+        "content-type": "application/json",
+        "retry-after": "{{regex:^[0-9]+$}}"
+      },
+      "response": {
+        "message": "{{regex:^Terlalu banyak percobaan\\. Coba lagi dalam [0-9]+ detik\\.$}}"
+      },
+      "note": "Per-username bucket allows five login attempts per ten minutes. Per-instance only."
+    }
+  ]
+}

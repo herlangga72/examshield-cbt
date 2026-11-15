@@ -1,0 +1,729 @@
+{
+  "name": "student attempt lifecycle, monitoring and rate limits",
+  "description": "Synthetic legacy contract cases for unlock, resume, device binding, heartbeat, violations, lock/unlock, extension, force-end, expiry and 429 responses.",
+  "cases": [
+    {
+      "id": "create-attempt-exam",
+      "method": "POST",
+      "path": "/api/exams",
+      "role": "teacher",
+      "request": {
+        "subject": "Contract Biologi",
+        "date": "2026-11-16",
+        "startTime": "08:00",
+        "endTime": "10:00",
+        "duration": 90,
+        "pin": "2468",
+        "url": ""
+      },
+      "status": 201,
+      "response": {
+        "id": "{{anyString}}",
+        "subject": "Contract Biologi",
+        "pin": "2468",
+        "usesGlobalUrl": true,
+        "hasForm": true
+      },
+      "capture": { "examId": "id" }
+    },
+    {
+      "id": "unlock-wrong-pin",
+      "method": "POST",
+      "path": "/api/exams/{{examId}}/unlock",
+      "role": "public",
+      "request": {
+        "pin": "0000",
+        "studentName": "Siswa Sintetis",
+        "nisn": "SYNTH-0001",
+        "clientId": "device-alpha-0001"
+      },
+      "status": 403,
+      "headers": { "content-type": "application/json" },
+      "response": {
+        "message": "PIN ujian salah! Silakan tanyakan kepada pengawas/guru."
+      }
+    },
+    {
+      "id": "unlock-short-client-id",
+      "method": "POST",
+      "path": "/api/exams/{{examId}}/unlock",
+      "role": "public",
+      "request": {
+        "pin": "2468",
+        "studentName": "Siswa Sintetis",
+        "nisn": "SYNTH-0001",
+        "clientId": "short"
+      },
+      "status": 400,
+      "response": { "message": "Identitas perangkat tidak valid." }
+    },
+    {
+      "id": "unlock-missing-name-and-nisn",
+      "method": "POST",
+      "path": "/api/exams/{{examId}}/unlock",
+      "role": "public",
+      "request": { "pin": "2468", "clientId": "device-alpha-0001" },
+      "status": 400,
+      "response": { "message": "Nama dan NISN wajib diisi." }
+    },
+    {
+      "id": "unlock-missing-exam",
+      "method": "POST",
+      "path": "/api/exams/exam_missing_contract/unlock",
+      "role": "public",
+      "request": {
+        "pin": "2468",
+        "studentName": "Siswa Sintetis",
+        "nisn": "SYNTH-0001",
+        "clientId": "device-alpha-0001"
+      },
+      "status": 404,
+      "response": { "message": "Jadwal ujian tidak ditemukan." }
+    },
+    {
+      "id": "unlock-first-device",
+      "method": "POST",
+      "path": "/api/exams/{{examId}}/unlock",
+      "role": "public",
+      "request": {
+        "pin": "2468",
+        "studentName": "Siswa Sintetis",
+        "nisn": "SYNTH-0001",
+        "clientId": "device-alpha-0001"
+      },
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "response": {
+        "ok": true,
+        "resumed": false,
+        "url": "https://docs.google.com/forms/d/e/CONTRACT_SYNTHETIC/viewform",
+        "exam": {
+          "id": "{{examId}}",
+          "subject": "Contract Biologi",
+          "date": "2026-11-16",
+          "startTime": "08:00",
+          "endTime": "10:00",
+          "duration": 90,
+          "hasForm": true
+        },
+        "attempt": {
+          "id": "{{anyString}}",
+          "examId": "{{examId}}",
+          "subject": "Contract Biologi",
+          "studentName": "Siswa Sintetis",
+          "nisn": "SYNTH-0001",
+          "status": "active",
+          "deadline": "{{unixMs}}",
+          "remainingSeconds": "{{anyNumber}}",
+          "violations": 0,
+          "strikes": 0,
+          "unlockCount": 0,
+          "extensionCount": 0,
+          "endedAt": null,
+          "exitReason": null
+        },
+        "serverNow": "{{unixMs}}"
+      },
+      "capture": { "attemptId": "attempt.id", "deadline": "attempt.deadline" },
+      "absent": ["exam.pin", "exam.url"]
+    },
+    {
+      "id": "unlock-same-device-resumes",
+      "method": "POST",
+      "path": "/api/exams/{{examId}}/unlock",
+      "role": "public",
+      "request": {
+        "pin": "2468",
+        "studentName": "Siswa Sintetis",
+        "nisn": "SYNTH-0001",
+        "clientId": "device-alpha-0001"
+      },
+      "status": 200,
+      "response": {
+        "ok": true,
+        "resumed": true,
+        "attempt": {
+          "id": "{{attemptId}}",
+          "status": "active",
+          "deadline": "{{deadline}}"
+        },
+        "serverNow": "{{unixMs}}"
+      }
+    },
+    {
+      "id": "unlock-other-device-denied",
+      "method": "POST",
+      "path": "/api/exams/{{examId}}/unlock",
+      "role": "public",
+      "request": {
+        "pin": "2468",
+        "studentName": "Siswa Sintetis",
+        "nisn": "SYNTH-0001",
+        "clientId": "device-beta-0002"
+      },
+      "status": 409,
+      "headers": { "content-type": "application/json" },
+      "response": {
+        "message": "Sesi ujian ini sedang aktif di perangkat lain. Minta guru mengakhiri sesi lama sebelum mencoba lagi.",
+        "code": "other-device"
+      }
+    },
+    {
+      "id": "heartbeat-before-deadline",
+      "method": "POST",
+      "path": "/api/attempts/{{attemptId}}/heartbeat",
+      "role": "public",
+      "request": { "clientId": "device-alpha-0001" },
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "server-timing": "{{regex:^heartbeat;dur=[0-9.]+$}}"
+      },
+      "response": {
+        "ok": true,
+        "attempt": {
+          "id": "{{attemptId}}",
+          "status": "active",
+          "deadline": "{{deadline}}",
+          "remainingSeconds": "{{anyNumber}}"
+        },
+        "serverNow": "{{unixMs}}"
+      }
+    },
+    {
+      "id": "heartbeat-wrong-device",
+      "method": "POST",
+      "path": "/api/attempts/{{attemptId}}/heartbeat",
+      "role": "public",
+      "request": { "clientId": "device-beta-0002" },
+      "status": 403,
+      "response": {
+        "message": "Sesi ujian ini bukan milik perangkat Anda.",
+        "code": "wrong-device"
+      }
+    },
+    {
+      "id": "heartbeat-short-client-id",
+      "method": "POST",
+      "path": "/api/attempts/{{attemptId}}/heartbeat",
+      "role": "public",
+      "request": { "clientId": "tiny" },
+      "status": 400,
+      "response": { "message": "Identitas perangkat tidak valid." }
+    },
+    {
+      "id": "heartbeat-malformed-json",
+      "method": "POST",
+      "path": "/api/attempts/{{attemptId}}/heartbeat",
+      "role": "public",
+      "rawBody": "{",
+      "status": 400,
+      "response": { "message": "Format permintaan tidak valid." }
+    },
+    {
+      "id": "heartbeat-missing-attempt",
+      "method": "POST",
+      "path": "/api/attempts/attempt_missing_contract/heartbeat",
+      "role": "public",
+      "request": { "clientId": "device-alpha-0001" },
+      "status": 404,
+      "response": { "message": "Sesi ujian tidak ditemukan.", "code": "not-found" }
+    },
+    {
+      "id": "resume-same-device",
+      "method": "POST",
+      "path": "/api/attempts/{{attemptId}}/resume",
+      "role": "public",
+      "request": { "clientId": "device-alpha-0001" },
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "response": {
+        "ok": true,
+        "resumed": true,
+        "attempt": {
+          "id": "{{attemptId}}",
+          "status": "active",
+          "deadline": "{{deadline}}"
+        },
+        "exam": {
+          "id": "{{examId}}",
+          "subject": "Contract Biologi"
+        },
+        "url": "https://docs.google.com/forms/d/e/CONTRACT_SYNTHETIC/viewform",
+        "serverNow": "{{unixMs}}"
+      },
+      "absent": ["exam.pin", "exam.url"]
+    },
+    {
+      "id": "resume-wrong-device",
+      "method": "POST",
+      "path": "/api/attempts/{{attemptId}}/resume",
+      "role": "public",
+      "request": { "clientId": "device-beta-0002" },
+      "status": 403,
+      "response": {
+        "message": "Sesi ujian ini bukan milik perangkat Anda.",
+        "code": "wrong-device"
+      }
+    },
+    {
+      "id": "unlock-violation-attempt",
+      "method": "POST",
+      "path": "/api/exams/{{examId}}/unlock",
+      "role": "public",
+      "request": {
+        "pin": "2468",
+        "studentName": "Siswa Sintetis Empat",
+        "nisn": "SYNTH-0100",
+        "clientId": "device-epsilon-0005"
+      },
+      "status": 200,
+      "response": {
+        "ok": true,
+        "resumed": false,
+        "attempt": {
+          "id": "{{anyString}}",
+          "status": "active",
+          "violations": 0,
+          "strikes": 0
+        }
+      },
+      "capture": { "violationAttemptId": "attempt.id" }
+    },
+    {
+      "id": "violation-recorded",
+      "method": "POST",
+      "path": "/api/attempts/{{violationAttemptId}}/violations",
+      "role": "public",
+      "request": { "clientId": "device-epsilon-0005", "reason": "Pindah tab aplikasi" },
+      "status": 200,
+      "response": {
+        "ok": true,
+        "violations": 1,
+        "strikes": 1,
+        "shouldLock": false
+      }
+    },
+    {
+      "id": "violation-dedupe-window",
+      "method": "POST",
+      "path": "/api/attempts/{{violationAttemptId}}/violations",
+      "role": "public",
+      "request": { "clientId": "device-epsilon-0005", "reason": "Pindah tab aplikasi" },
+      "status": 200,
+      "response": {
+        "ok": true,
+        "violations": 1,
+        "strikes": 1,
+        "shouldLock": false
+      },
+      "note": "Identical reason within 3000 ms is deduplicated and not audited twice."
+    },
+    {
+      "id": "violation-second-different-reason",
+      "method": "POST",
+      "path": "/api/attempts/{{violationAttemptId}}/violations",
+      "role": "public",
+      "request": { "clientId": "device-epsilon-0005", "reason": "Keluar halaman ujian" },
+      "status": 200,
+      "response": {
+        "ok": true,
+        "violations": 2,
+        "strikes": 2,
+        "shouldLock": false
+      }
+    },
+    {
+      "id": "violation-third-strike-locks",
+      "method": "POST",
+      "path": "/api/attempts/{{violationAttemptId}}/violations",
+      "role": "public",
+      "request": { "clientId": "device-epsilon-0005", "reason": "Membuka aplikasi lain" },
+      "status": 200,
+      "response": {
+        "ok": true,
+        "violations": 3,
+        "strikes": 3,
+        "shouldLock": true
+      }
+    },
+    {
+      "id": "violation-wrong-device",
+      "method": "POST",
+      "path": "/api/attempts/{{violationAttemptId}}/violations",
+      "role": "public",
+      "request": { "clientId": "device-zeta-0006", "reason": "Pindah tab" },
+      "status": 403,
+      "response": {
+        "message": "Sesi ujian ini bukan milik perangkat Anda.",
+        "code": "wrong-device"
+      }
+    },
+    {
+      "id": "violation-empty-reason",
+      "method": "POST",
+      "path": "/api/attempts/{{violationAttemptId}}/violations",
+      "role": "public",
+      "request": { "clientId": "device-epsilon-0005", "reason": "" },
+      "status": 400,
+      "response": { "message": "Data pelanggaran tidak lengkap." }
+    },
+    {
+      "id": "teacher-unlock-clears-strikes",
+      "method": "POST",
+      "path": "/api/attempts/{{violationAttemptId}}/teacher-unlock",
+      "role": "teacher",
+      "status": 200,
+      "response": {
+        "ok": true,
+        "attempt": {
+          "id": "{{violationAttemptId}}",
+          "status": "active",
+          "strikes": 0,
+          "violations": 3,
+          "unlockCount": 1,
+          "locked": false,
+          "unlockCode": "{{unlockCode}}"
+        }
+      },
+      "capture": { "unlockCode": "attempt.unlockCode" }
+    },
+    {
+      "id": "monitoring-full-snapshot",
+      "method": "GET",
+      "path": "/api/attempts?status=open",
+      "role": "teacher",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "server-timing": "{{regex:^attempts;dur=[0-9.]+$}}"
+      },
+      "response": {
+        "attempts": {
+          "$arrayContaining": [
+            {
+              "id": "{{attemptId}}",
+              "examId": "{{examId}}",
+              "studentName": "Siswa Sintetis",
+              "nisn": "SYNTH-0001",
+              "status": "active",
+              "locked": false,
+              "unlockCode": "{{unlockCode}}",
+              "startedAt": "{{isoTimestamp}}",
+              "updatedAt": "{{isoTimestamp}}"
+            }
+          ]
+        },
+        "serverNow": "{{unixMs}}",
+        "mode": "full",
+        "nextSince": "{{isoTimestamp}}"
+      },
+      "capture": { "nextSince": "nextSince" }
+    },
+    {
+      "id": "monitoring-delta-snapshot",
+      "method": "GET",
+      "path": "/api/attempts?since={{nextSince}}&limit=200",
+      "role": "teacher",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "server-timing": "{{regex:^attempts;dur=[0-9.]+$}}"
+      },
+      "response": {
+        "attempts": {
+          "$arrayContaining": [
+            {
+              "id": "{{attemptId}}",
+              "status": "active"
+            }
+          ]
+        },
+        "serverNow": "{{unixMs}}",
+        "mode": "delta",
+        "nextSince": "{{isoTimestamp}}"
+      }
+    },
+    {
+      "id": "monitoring-requires-teacher",
+      "method": "GET",
+      "path": "/api/attempts",
+      "role": "public",
+      "status": 401,
+      "response": { "message": "Akses guru diperlukan." }
+    },
+    {
+      "id": "student-unlock-wrong-code",
+      "method": "POST",
+      "path": "/api/attempts/{{violationAttemptId}}/unlock",
+      "role": "public",
+      "request": { "clientId": "device-epsilon-0005", "pin": "not-a-code" },
+      "status": 401,
+      "response": {
+        "message": "Kode kunci salah. Minta kode terbaru kepada guru.",
+        "code": "wrong-code"
+      }
+    },
+    {
+      "id": "teacher-refresh-unlock-code",
+      "method": "POST",
+      "path": "/api/attempts/{{violationAttemptId}}/unlock-code",
+      "role": "teacher",
+      "status": 200,
+      "response": {
+        "ok": true,
+        "attempt": {
+          "id": "{{violationAttemptId}}",
+          "status": "active",
+          "unlockCode": "{{unlockCode}}"
+        }
+      },
+      "capture": { "refreshedCode": "attempt.unlockCode" }
+    },
+    {
+      "id": "student-unlock-with-refreshed-code",
+      "method": "POST",
+      "path": "/api/attempts/{{violationAttemptId}}/unlock",
+      "role": "public",
+      "request": { "clientId": "device-epsilon-0005", "pin": "{{refreshedCode}}" },
+      "status": 200,
+      "response": {
+        "ok": true,
+        "attempt": {
+          "id": "{{violationAttemptId}}",
+          "status": "active",
+          "strikes": 0,
+          "unlockCount": 2
+        }
+      },
+      "absent": ["attempt.unlockCode"]
+    },
+    {
+      "id": "extend-attempt",
+      "method": "POST",
+      "path": "/api/attempts/{{violationAttemptId}}/extend",
+      "role": "teacher",
+      "request": { "minutes": 5, "reason": "Kendala teknis perangkat" },
+      "status": 200,
+      "response": {
+        "ok": true,
+        "attempt": {
+          "id": "{{violationAttemptId}}",
+          "status": "active",
+          "extensionCount": 1,
+          "extendedMs": 300000,
+          "lastExtensionReason": "Kendala teknis perangkat",
+          "lastExtendedAt": "{{isoTimestamp}}"
+        }
+      }
+    },
+    {
+      "id": "extend-invalid-minutes",
+      "method": "POST",
+      "path": "/api/attempts/{{violationAttemptId}}/extend",
+      "role": "teacher",
+      "request": { "minutes": 0, "reason": "Kendala teknis perangkat" },
+      "status": 400,
+      "response": {
+        "message": "Tambahan waktu harus antara 1 dan 120 menit.",
+        "code": "invalid-minutes"
+      }
+    },
+    {
+      "id": "extend-short-reason",
+      "method": "POST",
+      "path": "/api/attempts/{{violationAttemptId}}/extend",
+      "role": "teacher",
+      "request": { "minutes": 5, "reason": "x" },
+      "status": 400,
+      "response": {
+        "message": "Alasan penambahan waktu wajib diisi minimal 5 karakter.",
+        "code": "reason-required"
+      }
+    },
+    {
+      "id": "force-end-attempt",
+      "method": "POST",
+      "path": "/api/attempts/{{violationAttemptId}}/force-end",
+      "role": "teacher",
+      "status": 200,
+      "response": {
+        "ok": true,
+        "attempt": {
+          "id": "{{violationAttemptId}}",
+          "status": "finished",
+          "endedAt": "{{isoTimestamp}}",
+          "exitReason": "Diakhiri oleh guru melalui panel"
+        }
+      }
+    },
+    {
+      "id": "heartbeat-after-finish",
+      "method": "POST",
+      "path": "/api/attempts/{{violationAttemptId}}/heartbeat",
+      "role": "public",
+      "request": { "clientId": "device-epsilon-0005" },
+      "status": 200,
+      "headers": {
+        "server-timing": "{{regex:^heartbeat;dur=[0-9.]+$}}"
+      },
+      "response": {
+        "ok": true,
+        "attempt": {
+          "id": "{{violationAttemptId}}",
+          "status": "finished",
+          "endedAt": "{{isoTimestamp}}",
+          "exitReason": "Diakhiri oleh guru melalui panel"
+        },
+        "serverNow": "{{unixMs}}"
+      }
+    },
+    {
+      "id": "extend-finished-attempt",
+      "method": "POST",
+      "path": "/api/attempts/{{violationAttemptId}}/extend",
+      "role": "teacher",
+      "request": { "minutes": 5, "reason": "Kendala teknis perangkat" },
+      "status": 409,
+      "response": {
+        "message": "Sesi ujian sudah diakhiri dan tidak bisa ditambah waktu.",
+        "code": "finished"
+      }
+    },
+    {
+      "id": "exit-wrong-pin",
+      "method": "POST",
+      "path": "/api/attempts/{{violationAttemptId}}/exit",
+      "role": "public",
+      "request": { "clientId": "device-epsilon-0005", "pin": "00000" },
+      "status": 401,
+      "response": { "message": "PIN Guru Salah! Konfirmasi dengan pengawas Anda." }
+    },
+    {
+      "id": "exit-with-supervisor-pin",
+      "method": "POST",
+      "path": "/api/attempts/{{violationAttemptId}}/exit",
+      "role": "public",
+      "request": {
+        "clientId": "device-epsilon-0005",
+        "pin": "90210",
+        "reason": "Ujian selesai"
+      },
+      "status": 200,
+      "response": { "ok": true }
+    },
+    {
+      "id": "resume-missing-attempt",
+      "method": "POST",
+      "path": "/api/attempts/attempt_missing_contract/resume",
+      "role": "public",
+      "request": { "clientId": "device-alpha-0001" },
+      "status": 404,
+      "response": { "message": "Sesi ujian tidak ditemukan.", "code": "not-found" }
+    },
+    {
+      "id": "create-expiry-exam",
+      "method": "POST",
+      "path": "/api/exams",
+      "role": "teacher",
+      "request": {
+        "subject": "Contract Kimia",
+        "date": "2026-11-17",
+        "startTime": "08:00",
+        "endTime": "10:00",
+        "duration": 60,
+        "pin": "8642",
+        "url": ""
+      },
+      "status": 201,
+      "capture": { "expiryExamId": "id" }
+    },
+    {
+      "id": "unlock-expiry-attempt",
+      "method": "POST",
+      "path": "/api/exams/{{expiryExamId}}/unlock",
+      "role": "public",
+      "request": {
+        "pin": "8642",
+        "studentName": "Siswa Sintetis Dua",
+        "nisn": "SYNTH-0002",
+        "clientId": "device-gamma-0003"
+      },
+      "status": 200,
+      "response": {
+        "ok": true,
+        "resumed": false,
+        "attempt": {
+          "id": "{{anyString}}",
+          "status": "active"
+        }
+      },
+      "capture": { "expiryAttemptId": "attempt.id" }
+    },
+    {
+      "id": "heartbeat-at-deadline-expires",
+      "method": "POST",
+      "path": "/api/attempts/{{expiryAttemptId}}/heartbeat",
+      "role": "public",
+      "request": { "clientId": "device-gamma-0003" },
+      "beforeRestart": {
+        "attempts": [{ "id": "{{expiryAttemptId}}", "deadlineOffsetMs": -1000 }]
+      },
+      "status": 200,
+      "headers": {
+        "server-timing": "{{regex:^heartbeat;dur=[0-9.]+$}}"
+      },
+      "response": {
+        "ok": true,
+        "attempt": {
+          "id": "{{expiryAttemptId}}",
+          "status": "expired",
+          "remainingSeconds": 0,
+          "endedAt": "{{isoTimestamp}}",
+          "exitReason": "Waktu ujian habis"
+        },
+        "serverNow": "{{unixMs}}"
+      },
+      "note": "The isolated file store is patched and the legacy service restarted so the deadline is crossed deterministically."
+    },
+    {
+      "id": "create-rate-limit-exam",
+      "method": "POST",
+      "path": "/api/exams",
+      "role": "teacher",
+      "request": {
+        "subject": "Contract Fisika",
+        "date": "2026-11-18",
+        "startTime": "08:00",
+        "endTime": "10:00",
+        "duration": 60,
+        "pin": "1111",
+        "url": ""
+      },
+      "status": 201,
+      "capture": { "rateExamId": "id" }
+    },
+    {
+      "id": "unlock-rate-limit",
+      "method": "POST",
+      "path": "/api/exams/{{rateExamId}}/unlock",
+      "role": "public",
+      "request": {
+        "pin": "9999",
+        "studentName": "Siswa Sintetis Tiga",
+        "nisn": "SYNTH-0003",
+        "clientId": "device-delta-0004"
+      },
+      "times": 9,
+      "status": 429,
+      "headers": {
+        "content-type": "application/json",
+        "retry-after": "{{regex:^[0-9]+$}}"
+      },
+      "response": {
+        "message": "{{regex:^Terlalu banyak percobaan\\. Coba lagi dalam [0-9]+ detik\\.$}}"
+      },
+      "note": "Eight PIN failures are allowed per five minutes for each address and exam id; the ninth is 429."
+    }
+  ]
+}

@@ -1,0 +1,479 @@
+{
+  "name": "exam, settings and account administration",
+  "description": "Synthetic legacy contract cases for exam CRUD, PIN rotation, form URL policy, webhook settings and superadmin account invariants.",
+  "cases": [
+    {
+      "id": "create-exam",
+      "method": "POST",
+      "path": "/api/exams",
+      "role": "teacher",
+      "request": {
+        "subject": "Contract Matematika",
+        "date": "2026-11-16",
+        "startTime": "07:30",
+        "endTime": "09:30",
+        "duration": 90,
+        "pin": "2468",
+        "url": ""
+      },
+      "status": 201,
+      "headers": { "content-type": "application/json" },
+      "response": {
+        "id": "{{anyString}}",
+        "subject": "Contract Matematika",
+        "date": "2026-11-16",
+        "startTime": "07:30",
+        "endTime": "09:30",
+        "duration": 90,
+        "hasForm": true,
+        "pin": "2468",
+        "url": "",
+        "usesGlobalUrl": true
+      },
+      "capture": { "examId": "id" }
+    },
+    {
+      "id": "create-exam-requires-teacher",
+      "method": "POST",
+      "path": "/api/exams",
+      "role": "public",
+      "request": { "subject": "Tidak Boleh" },
+      "status": 401,
+      "headers": { "content-type": "application/json" },
+      "response": { "message": "Akses guru diperlukan." }
+    },
+    {
+      "id": "create-exam-invalid-subject",
+      "method": "POST",
+      "path": "/api/exams",
+      "role": "teacher",
+      "request": {
+        "subject": "   ",
+        "date": "2026-11-16",
+        "startTime": "07:30",
+        "endTime": "09:30",
+        "duration": 90,
+        "pin": "2468"
+      },
+      "status": 400,
+      "response": { "message": "Mata pelajaran wajib diisi (maksimal 120 karakter)." }
+    },
+    {
+      "id": "create-exam-invalid-date",
+      "method": "POST",
+      "path": "/api/exams",
+      "role": "teacher",
+      "request": {
+        "subject": "Contract",
+        "date": "16-11-2026",
+        "startTime": "07:30",
+        "endTime": "09:30",
+        "duration": 90,
+        "pin": "2468"
+      },
+      "status": 400,
+      "response": { "message": "Tanggal tidak valid." }
+    },
+    {
+      "id": "create-exam-invalid-time",
+      "method": "POST",
+      "path": "/api/exams",
+      "role": "teacher",
+      "request": {
+        "subject": "Contract",
+        "date": "2026-11-16",
+        "startTime": "7:3",
+        "endTime": "09:30",
+        "duration": 90,
+        "pin": "2468"
+      },
+      "status": 400,
+      "response": { "message": "Jam mulai dan jam selesai tidak valid." }
+    },
+    {
+      "id": "create-exam-invalid-duration",
+      "method": "POST",
+      "path": "/api/exams",
+      "role": "teacher",
+      "request": {
+        "subject": "Contract",
+        "date": "2026-11-16",
+        "startTime": "07:30",
+        "endTime": "09:30",
+        "duration": 0,
+        "pin": "2468"
+      },
+      "status": 400,
+      "response": { "message": "Durasi harus antara 1 dan 600 menit." }
+    },
+    {
+      "id": "create-exam-invalid-pin",
+      "method": "POST",
+      "path": "/api/exams",
+      "role": "teacher",
+      "request": {
+        "subject": "Contract",
+        "date": "2026-11-16",
+        "startTime": "07:30",
+        "endTime": "09:30",
+        "duration": 90,
+        "pin": "12"
+      },
+      "status": 400,
+      "response": { "message": "PIN ujian harus 4-6 digit angka." }
+    },
+    {
+      "id": "create-exam-invalid-url",
+      "method": "POST",
+      "path": "/api/exams",
+      "role": "teacher",
+      "request": {
+        "subject": "Contract",
+        "date": "2026-11-16",
+        "startTime": "07:30",
+        "endTime": "09:30",
+        "duration": 90,
+        "pin": "2468",
+        "url": "javascript:alert(1)"
+      },
+      "status": 400,
+      "response": { "message": "Link Google Form tidak valid." }
+    },
+    {
+      "id": "public-list-hides-created-exam-secrets",
+      "method": "GET",
+      "path": "/api/exams",
+      "role": "public",
+      "status": 200,
+      "response": {
+        "exams": {
+          "$arrayContaining": [
+            {
+              "id": "{{examId}}",
+              "subject": "Contract Matematika",
+              "date": "2026-11-16",
+              "startTime": "07:30",
+              "endTime": "09:30",
+              "duration": 90,
+              "hasForm": true
+            }
+          ]
+        }
+      },
+      "absent": ["exams[].pin", "exams[].url", "exams[].usesGlobalUrl"]
+    },
+    {
+      "id": "teacher-list-includes-created-exam-secrets",
+      "method": "GET",
+      "path": "/api/exams",
+      "role": "teacher",
+      "status": 200,
+      "response": {
+        "exams": {
+          "$arrayContaining": [
+            {
+              "id": "{{examId}}",
+              "pin": "2468",
+              "url": "",
+              "usesGlobalUrl": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "shuffle-pin",
+      "method": "POST",
+      "path": "/api/exams/{{examId}}/shuffle-pin",
+      "role": "teacher",
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "response": {
+        "exam": {
+          "id": "{{examId}}",
+          "pin": "{{pin}}",
+          "subject": "Contract Matematika",
+          "usesGlobalUrl": true
+        }
+      },
+      "capture": { "rotatedPin": "exam.pin" }
+    },
+    {
+      "id": "shuffle-pin-missing-exam",
+      "method": "POST",
+      "path": "/api/exams/exam_missing_contract/shuffle-pin",
+      "role": "teacher",
+      "status": 404,
+      "response": { "message": "Jadwal ujian tidak ditemukan." }
+    },
+    {
+      "id": "delete-exam",
+      "method": "DELETE",
+      "path": "/api/exams/{{examId}}",
+      "role": "teacher",
+      "status": 200,
+      "response": { "ok": true }
+    },
+    {
+      "id": "delete-exam-again",
+      "method": "DELETE",
+      "path": "/api/exams/{{examId}}",
+      "role": "teacher",
+      "status": 404,
+      "response": { "message": "Jadwal ujian tidak ditemukan." }
+    },
+    {
+      "id": "create-exam-with-explicit-url",
+      "method": "POST",
+      "path": "/api/exams",
+      "role": "teacher",
+      "request": {
+        "subject": "Contract IPA",
+        "date": "2026-11-17",
+        "startTime": "10:00",
+        "endTime": "11:00",
+        "duration": 60,
+        "pin": "97531",
+        "url": "https://docs.google.com/forms/d/e/CONTRACT_EXAM/viewform"
+      },
+      "status": 201,
+      "response": {
+        "id": "{{anyString}}",
+        "subject": "Contract IPA",
+        "duration": 60,
+        "pin": "97531",
+        "url": "https://docs.google.com/forms/d/e/CONTRACT_EXAM/viewform",
+        "usesGlobalUrl": false,
+        "hasForm": true
+      },
+      "capture": { "explicitUrlExamId": "id" }
+    },
+    {
+      "id": "public-list-explicit-url-has-form-only",
+      "method": "GET",
+      "path": "/api/exams",
+      "role": "public",
+      "status": 200,
+      "response": {
+        "exams": {
+          "$arrayContaining": [
+            {
+              "id": "{{explicitUrlExamId}}",
+              "subject": "Contract IPA",
+              "hasForm": true
+            }
+          ]
+        }
+      },
+      "absent": ["exams[].url"]
+    },
+    {
+      "id": "teacher-settings-read",
+      "method": "GET",
+      "path": "/api/settings",
+      "role": "teacher",
+      "status": 200,
+      "response": {
+        "settings": {
+          "googleFormUrl": "https://docs.google.com/forms/d/e/CONTRACT_SYNTHETIC/viewform",
+          "webhookUrl": "",
+          "initialized": true,
+          "updatedAt": "{{isoTimestamp}}"
+        }
+      },
+      "note": "Legacy teacher GET exposes the global form URL in addition to the webhook URL."
+    },
+    {
+      "id": "teacher-webhook-invalid-host",
+      "method": "POST",
+      "path": "/api/settings",
+      "role": "teacher",
+      "request": { "webhookUrl": "https://example.com/macros/s/CONTRACT/exec" },
+      "status": 400,
+      "response": {
+        "message": "URL webhook harus berupa https://script.google.com/macros/... dari Apps Script."
+      }
+    },
+    {
+      "id": "teacher-webhook-valid",
+      "method": "POST",
+      "path": "/api/settings",
+      "role": "teacher",
+      "request": { "webhookUrl": "https://script.google.com/macros/s/CONTRACT_WEBHOOK/exec" },
+      "status": 200,
+      "response": {
+        "settings": {
+          "googleFormUrl": "https://docs.google.com/forms/d/e/CONTRACT_SYNTHETIC/viewform",
+          "webhookUrl": "https://script.google.com/macros/s/CONTRACT_WEBHOOK/exec"
+        }
+      }
+    },
+    {
+      "id": "teacher-webhook-cleared",
+      "method": "POST",
+      "path": "/api/settings",
+      "role": "teacher",
+      "request": { "webhookUrl": "" },
+      "status": 200,
+      "response": { "settings": { "webhookUrl": "" } }
+    },
+    {
+      "id": "admin-settings-read",
+      "method": "GET",
+      "path": "/api/admin/settings",
+      "role": "superadmin",
+      "status": 200,
+      "response": {
+        "settings": {
+          "googleFormUrl": "https://docs.google.com/forms/d/e/CONTRACT_SYNTHETIC/viewform",
+          "webhookUrl": ""
+        }
+      }
+    },
+    {
+      "id": "admin-settings-invalid-url",
+      "method": "POST",
+      "path": "/api/admin/settings",
+      "role": "superadmin",
+      "request": { "googleFormUrl": "not-a-url" },
+      "status": 400,
+      "response": { "message": "URL Google Form tidak valid." }
+    },
+    {
+      "id": "admin-settings-valid-url",
+      "method": "POST",
+      "path": "/api/admin/settings",
+      "role": "superadmin",
+      "request": { "googleFormUrl": "https://docs.google.com/forms/d/e/CONTRACT_UPDATED/viewform" },
+      "status": 200,
+      "response": {
+        "settings": {
+          "googleFormUrl": "https://docs.google.com/forms/d/e/CONTRACT_UPDATED/viewform"
+        }
+      }
+    },
+    {
+      "id": "admin-accounts-list",
+      "method": "GET",
+      "path": "/api/admin/accounts",
+      "role": "superadmin",
+      "status": 200,
+      "response": {
+        "accounts": {
+          "$arrayContaining": [
+            {
+              "id": "{{anyString}}",
+              "username": "contract-guru",
+              "role": "teacher",
+              "active": true
+            },
+            {
+              "id": "{{anyString}}",
+              "username": "contract-admin",
+              "role": "superadmin",
+              "active": true
+            }
+          ]
+        }
+      },
+      "absent": ["accounts[].passwordHash", "accounts[].sessionVersion"]
+    },
+    {
+      "id": "admin-create-account-invalid-username",
+      "method": "POST",
+      "path": "/api/admin/accounts",
+      "role": "superadmin",
+      "request": { "username": "A", "password": "ValidPass!23", "role": "teacher" },
+      "status": 400,
+      "response": {
+        "message": "Username harus 3-32 karakter, hanya huruf kecil, angka, titik, garis bawah, atau strip.",
+        "code": "account-invalid"
+      }
+    },
+    {
+      "id": "admin-create-account-invalid-role",
+      "method": "POST",
+      "path": "/api/admin/accounts",
+      "role": "superadmin",
+      "request": { "username": "contract-invalid-role", "password": "ValidPass!23", "role": "student" },
+      "status": 400,
+      "response": { "message": "Role tidak valid." }
+    },
+    {
+      "id": "admin-create-account",
+      "method": "POST",
+      "path": "/api/admin/accounts",
+      "role": "superadmin",
+      "request": {
+        "username": "contract-teacher-2",
+        "password": "TeacherTwo!23",
+        "role": "teacher"
+      },
+      "status": 201,
+      "response": {
+        "account": {
+          "id": "{{anyString}}",
+          "username": "contract-teacher-2",
+          "role": "teacher",
+          "active": true
+        }
+      },
+      "capture": { "secondTeacherId": "account.id" },
+      "absent": ["account.passwordHash"]
+    },
+    {
+      "id": "admin-create-duplicate-account",
+      "method": "POST",
+      "path": "/api/admin/accounts",
+      "role": "superadmin",
+      "request": {
+        "username": "CONTRACT-Teacher-2",
+        "password": "TeacherTwo!23",
+        "role": "teacher"
+      },
+      "status": 409,
+      "response": { "message": "Username sudah dipakai.", "code": "username-taken" }
+    },
+    {
+      "id": "admin-promote-account",
+      "method": "PATCH",
+      "path": "/api/admin/accounts/{{secondTeacherId}}",
+      "role": "superadmin",
+      "request": { "role": "superadmin" },
+      "status": 200,
+      "response": {
+        "account": {
+          "id": "{{secondTeacherId}}",
+          "username": "contract-teacher-2",
+          "role": "superadmin",
+          "active": true
+        }
+      }
+    },
+    {
+      "id": "admin-update-missing-account",
+      "method": "PATCH",
+      "path": "/api/admin/accounts/account_missing_contract",
+      "role": "superadmin",
+      "request": { "active": false },
+      "status": 404,
+      "response": { "message": "Akun tidak ditemukan.", "code": "account-not-found" }
+    },
+    {
+      "id": "admin-delete-account",
+      "method": "DELETE",
+      "path": "/api/admin/accounts/{{secondTeacherId}}",
+      "role": "superadmin",
+      "status": 200,
+      "response": { "ok": true }
+    },
+    {
+      "id": "admin-delete-account-again",
+      "method": "DELETE",
+      "path": "/api/admin/accounts/{{secondTeacherId}}",
+      "role": "superadmin",
+      "status": 404,
+      "response": { "message": "Akun tidak ditemukan.", "code": "account-not-found" }
+    }
+  ]
+}
