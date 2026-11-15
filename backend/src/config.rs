@@ -246,6 +246,8 @@ pub enum ConfigError {
     InsecureCookieInProduction,
     #[error("TURSO_DATABASE_URL and TURSO_AUTH_TOKEN are required to serve")]
     MissingDatabase,
+    #[error("EXIT_PIN is required to serve")]
+    MissingExitPin,
 }
 
 impl ConfigError {
@@ -438,6 +440,9 @@ impl Config {
         if self.production && !self.cookie_secure {
             return Err(ConfigError::InsecureCookieInProduction);
         }
+        if self.exit_pin.is_none() {
+            return Err(ConfigError::MissingExitPin);
+        }
         match (&self.turso_database_url, &self.turso_auth_token) {
             (Some(_), Some(_)) => {}
             _ => return Err(ConfigError::MissingDatabase),
@@ -487,6 +492,11 @@ mod tests {
             ..Config::default()
         };
         assert_eq!(
+            config.validate_for_serve().expect_err("missing exit pin"),
+            ConfigError::MissingExitPin
+        );
+        config.exit_pin = Some(SecretString::new("Guru-Exit-2468"));
+        assert_eq!(
             config.validate_for_serve().expect_err("missing database"),
             ConfigError::MissingDatabase
         );
@@ -505,6 +515,7 @@ mod tests {
             cookie_secure: false,
             session_secret: Some(SecretString::new("0123456789abcdef0123456789abcdef")),
             allowed_origins: vec!["https://exam.example.com".to_owned()],
+            exit_pin: Some(SecretString::new("Guru-Exit-2468")),
             turso_database_url: Some("libsql://example.turso.io".to_owned()),
             turso_auth_token: Some(SecretString::new("token")),
             ..Config::default()

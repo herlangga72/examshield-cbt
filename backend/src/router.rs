@@ -37,7 +37,10 @@ use crate::{
         handlers::{AccountsState, RepositorySessionAuth},
         AccountRepository,
     },
-    attempts::teacher_handlers::{SignedSessionTeacherAuth, TeacherApi},
+    attempts::{
+        student_handlers::{student_routes, StudentState},
+        teacher_handlers::{SignedSessionTeacherAuth, TeacherApi},
+    },
     auth::{
         cookie,
         csrf::{CsrfError, CsrfPolicy},
@@ -230,6 +233,7 @@ impl AppState {
 #[derive(Debug)]
 pub enum StateError {
     MissingSessionSecret,
+    MissingExitPin,
     Auth(AuthError),
     Directory,
 }
@@ -238,6 +242,7 @@ impl fmt::Display for StateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingSessionSecret => f.write_str("SESSION_SECRET is required"),
+            Self::MissingExitPin => f.write_str("EXIT_PIN is required"),
             Self::Auth(error) => write!(f, "auth configuration is invalid: {error}"),
             Self::Directory => f.write_str("session directory is unavailable"),
         }
@@ -253,6 +258,7 @@ struct Services {
     account_router: Router,
     teacher_router: Router,
     settings_router: Router,
+    student_router: Router,
     csrf: CsrfPolicy,
 }
 
@@ -300,6 +306,20 @@ impl Services {
         let settings_router =
             SettingsApi::from_store(store.clone(), settings_auth, csrf.clone()).api_router();
 
+        // Student routes are unauthenticated and device-bound, but still use the
+        // same Store and the configured exit PIN. There is deliberately no
+        // known default PIN in the integrated service.
+        let exit_pin = config
+            .exit_pin
+            .as_ref()
+            .ok_or(StateError::MissingExitPin)?
+            .expose_secret()
+            .to_owned();
+        let student_state = StudentState::new(store.clone())
+            .with_exit_pin(exit_pin)
+            .with_global_form_url(config.google_form_url.clone());
+        let student_router = student_routes(student_state);
+
         // Exam and teacher handlers share the same account directory bridge and
         // the same process Store, so revocation is identical across surfaces.
         let teacher_auth = SignedSessionTeacherAuth::new(signer, directory, unix_now_ms);
@@ -311,6 +331,7 @@ impl Services {
             account_router,
             teacher_router,
             settings_router,
+            student_router,
             csrf,
         })
     }
@@ -426,6 +447,7 @@ impl Drop for AsyncDirectory {
 pub fn build_router(state: AppState) -> Router {
     let body_limit = state.config.body_limit_bytes;
     let timeout_state = state.clone();
+    let client_ip_state = state.clone();
     let mut api = Router::new();
     let mut full_path_api = Router::new();
     if let Some(services) = state.services.as_ref() {
@@ -435,13 +457,13 @@ pub fn build_router(state: AppState) -> Router {
             ))
             .merge(services.exam_router.clone())
             .merge(services.settings_router.clone())
-            .layer(middleware::from_fn_with_state(state.clone(), api_client_ip))
             .layer(middleware::from_fn_with_state(state.clone(), api_csrf));
         // These modules own canonical `/api/...` paths and enforce CSRF inside
         // their handlers, so they are merged at the root instead of re-nested.
         full_path_api = full_path_api
             .merge(services.account_router.clone())
-            .merge(services.teacher_router.clone());
+            .merge(services.teacher_router.clone())
+            .merge(services.student_router.clone());
     }
     let api = api
         .fallback(api_not_found)
@@ -467,6 +489,13 @@ pub fn build_router(state: AppState) -> Router {
             .layer(
                 TraceLayer::new_for_http().on_failure(DefaultOnFailure::new().level(Level::DEBUG)),
             )
+            // Applies to every API surface, including the full-path student,
+            // account, and teacher routers, so rate-limit keys honor the
+            // configured trusted proxy chain and ignore spoofed headers.
+            .layer(middleware::from_fn_with_state(
+                client_ip_state,
+                api_client_ip,
+            ))
             .layer(middleware::from_fn_with_state(
                 timeout_state,
                 timeout_middleware,

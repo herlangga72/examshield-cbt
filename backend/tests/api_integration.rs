@@ -45,6 +45,8 @@ const PASSWORD: &str = "ContractGuru!23";
 const SESSION_SECRET: &str = "0123456789abcdef0123456789abcdef";
 const ALLOWED_ORIGIN: &str = "https://exam.example.com";
 const FOREIGN_ORIGIN: &str = "https://attacker.example";
+const EXIT_PIN: &str = "Guru-Exit-2468";
+const GLOBAL_FORM_URL: &str = "https://docs.google.com/forms/d/e/global-fallback/viewform";
 const PEER: SocketAddr = SocketAddr::new(
     std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 20, 30, 40)),
     50_000,
@@ -65,6 +67,18 @@ struct Harness {
 }
 
 async fn harness() -> Harness {
+    harness_with_config(Config {
+        session_secret: Some(SecretString::new(SESSION_SECRET)),
+        cookie_secure: false,
+        allowed_origins: vec![ALLOWED_ORIGIN.to_owned()],
+        exit_pin: Some(SecretString::new(EXIT_PIN)),
+        google_form_url: GLOBAL_FORM_URL.to_owned(),
+        ..Config::default()
+    })
+    .await
+}
+
+async fn harness_with_config(mut config: Config) -> Harness {
     let dir = TempDir::new().expect("temp dir");
     let static_dir = dir.path().join("static");
     std::fs::create_dir_all(&static_dir).expect("static dir");
@@ -81,13 +95,7 @@ async fn harness() -> Harness {
         .await
         .expect("apply committed migrations");
 
-    let config = Config {
-        static_dir,
-        session_secret: Some(SecretString::new(SESSION_SECRET)),
-        cookie_secure: false,
-        allowed_origins: vec![ALLOWED_ORIGIN.to_owned()],
-        ..Config::default()
-    };
+    config.static_dir = static_dir;
     let state = AppState::with_services(config, Readiness::ready(), store.clone())
         .expect("build integrated state");
     let app = examshield_backend::build_router(state);
@@ -190,6 +198,39 @@ impl Harness {
             )
             .await
             .expect("seed audit log");
+    }
+
+    async fn seed_exam(&self, id: &str, pin: &str, url: &str, uses_global_url: bool) {
+        self.store
+            .execute(
+                "INSERT INTO exams (\
+                     id, subject, date, start_time, end_time, duration, pin, url, uses_global_url\
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                &[
+                    SqlValue::Text(id.to_owned()),
+                    SqlValue::Text("Matematika Sintetis".to_owned()),
+                    SqlValue::Text("2026-11-16".to_owned()),
+                    SqlValue::Text("08:00".to_owned()),
+                    SqlValue::Text("10:00".to_owned()),
+                    SqlValue::Integer(60),
+                    SqlValue::Text(pin.to_owned()),
+                    SqlValue::Text(url.to_owned()),
+                    SqlValue::Integer(i64::from(uses_global_url)),
+                ],
+            )
+            .await
+            .expect("seed exam");
+    }
+
+    async fn set_global_form_url(&self, url: &str) {
+        self.store
+            .execute(
+                "INSERT INTO settings (id, google_form_url) VALUES ('portal', ?1) \
+                 ON CONFLICT(id) DO UPDATE SET google_form_url = excluded.google_form_url",
+                &[SqlValue::Text(url.to_owned())],
+            )
+            .await
+            .expect("set global form URL");
     }
 }
 
@@ -699,6 +740,7 @@ async fn state_construction_fails_closed_without_secret_or_origin() {
     let missing_origin = Config {
         static_dir: dir.path().join("static"),
         session_secret: Some(SecretString::new(SESSION_SECRET)),
+        exit_pin: Some(SecretString::new(EXIT_PIN)),
         ..Config::default()
     };
     assert!(AppState::with_services(missing_origin, Readiness::ready(), store.clone()).is_err());
@@ -707,9 +749,18 @@ async fn state_construction_fails_closed_without_secret_or_origin() {
         static_dir: dir.path().join("static"),
         session_secret: Some(SecretString::new("too-short")),
         allowed_origins: vec![ALLOWED_ORIGIN.to_owned()],
+        exit_pin: Some(SecretString::new(EXIT_PIN)),
         ..Config::default()
     };
-    assert!(AppState::with_services(weak_secret, Readiness::ready(), store).is_err());
+    assert!(AppState::with_services(weak_secret, Readiness::ready(), store.clone()).is_err());
+
+    let missing_exit_pin = Config {
+        static_dir: dir.path().join("static"),
+        session_secret: Some(SecretString::new(SESSION_SECRET)),
+        allowed_origins: vec![ALLOWED_ORIGIN.to_owned()],
+        ..Config::default()
+    };
+    assert!(AppState::with_services(missing_exit_pin, Readiness::ready(), store).is_err());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -746,6 +797,30 @@ async fn oversized_or_malformed_login_requests_are_bounded() {
     )
     .await;
     assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    let oversized_unlock = format!(
+        "{{\"pin\":\"2468\",\"studentName\":\"Siti\",\"nisn\":\"001\",\"clientId\":\"device-alpha-0001\",\"pad\":\"{}\"}}",
+        "x".repeat(2 * 1024 * 1024)
+    );
+    let oversized_unlock_len = oversized_unlock.len();
+    let reply = send(
+        &harness.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/exams/exam-any/unlock")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::CONTENT_LENGTH, oversized_unlock_len.to_string())
+            .extension(ConnectInfo(PEER))
+            .body(Body::from(oversized_unlock))
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(
+        reply.status,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "{}",
+        reply.text
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -764,6 +839,7 @@ async fn configured_trusted_proxy_supplies_the_forwarded_client_address() {
         session_secret: Some(SecretString::new(SESSION_SECRET)),
         cookie_secure: false,
         allowed_origins: vec![ALLOWED_ORIGIN.to_owned()],
+        exit_pin: Some(SecretString::new(EXIT_PIN)),
         trusted_proxies: vec![
             examshield_backend::config::IpNet::parse("10.0.0.0/8").expect("trusted proxy")
         ],
@@ -1276,4 +1352,215 @@ async fn settings_audit_and_violations_routes_enforce_roles_and_csrf() {
     assert_eq!(violations.body["logLimit"], json!(500));
     assert_eq!(violations.body["truncated"], json!(false));
     assert_eq!(violations.body["logs"].as_array().expect("logs").len(), 1);
+}
+
+fn unlock_request(exam_id: &str, pin: &str, extra_headers: &[(&str, &str)]) -> Request<Body> {
+    unlock_request_for(exam_id, pin, "0012345678", extra_headers)
+}
+
+fn unlock_request_for(
+    exam_id: &str,
+    pin: &str,
+    nisn: &str,
+    extra_headers: &[(&str, &str)],
+) -> Request<Body> {
+    request(
+        Method::POST,
+        &format!("/api/exams/{exam_id}/unlock"),
+        extra_headers,
+        Some(json!({
+            "pin": pin,
+            "studentName": "Siti Aminah",
+            "nisn": nisn,
+            "clientId": "device-alpha-0001"
+        })),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn student_unlock_heartbeat_and_exit_work_without_cookies() {
+    let harness = harness().await;
+    harness.seed_exam("exam-student", "2468", "", true).await;
+
+    // No cookie, Origin, or Referer: the student surface is intentionally
+    // non-cookie and must not be blocked by the browser CSRF policy.
+    let unlocked = send(&harness.app, unlock_request("exam-student", "2468", &[])).await;
+    assert_eq!(unlocked.status, StatusCode::OK, "{}", unlocked.text);
+    assert_eq!(unlocked.body["ok"], json!(true));
+    assert_eq!(unlocked.body["url"], json!(GLOBAL_FORM_URL));
+    assert!(unlocked.body["exam"].get("pin").is_none());
+    assert!(unlocked.body["exam"].get("url").is_none());
+    assert!(unlocked.body["attempt"].get("clientId").is_none());
+    let attempt_id = unlocked.body["attempt"]["id"]
+        .as_str()
+        .expect("attempt id")
+        .to_owned();
+
+    let heartbeat = send(
+        &harness.app,
+        request(
+            Method::POST,
+            &format!("/api/attempts/{attempt_id}/heartbeat"),
+            &[],
+            Some(json!({ "clientId": "device-alpha-0001" })),
+        ),
+    )
+    .await;
+    assert_eq!(heartbeat.status, StatusCode::OK, "{}", heartbeat.text);
+    assert_eq!(heartbeat.body["ok"], json!(true));
+    assert!(heartbeat.headers.contains_key("server-timing"));
+
+    let wrong_exit = send(
+        &harness.app,
+        request(
+            Method::POST,
+            &format!("/api/attempts/{attempt_id}/exit"),
+            &[],
+            Some(json!({ "clientId": "device-alpha-0001", "pin": "wrong-pin" })),
+        ),
+    )
+    .await;
+    assert_eq!(wrong_exit.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        wrong_exit.body["message"],
+        json!("PIN Guru Salah! Konfirmasi dengan pengawas Anda.")
+    );
+
+    let exited = send(
+        &harness.app,
+        request(
+            Method::POST,
+            &format!("/api/attempts/{attempt_id}/exit"),
+            &[],
+            Some(json!({ "clientId": "device-alpha-0001", "pin": EXIT_PIN })),
+        ),
+    )
+    .await;
+    assert_eq!(exited.status, StatusCode::OK, "{}", exited.text);
+    assert_eq!(exited.body["ok"], json!(true));
+
+    // A settings-row form URL overrides the injected fallback.
+    let settings_url = "https://docs.google.com/forms/d/e/settings-override/viewform";
+    harness.set_global_form_url(settings_url).await;
+    harness.seed_exam("exam-settings", "1357", "", true).await;
+    let overridden = send(
+        &harness.app,
+        unlock_request_for("exam-settings", "1357", "0099999991", &[]),
+    )
+    .await;
+    assert_eq!(overridden.status, StatusCode::OK, "{}", overridden.text);
+    assert_eq!(overridden.body["url"], json!(settings_url));
+
+    // A per-exam URL always wins over the global URL.
+    let per_exam_url = "https://docs.google.com/forms/d/e/per-exam/viewform";
+    harness
+        .seed_exam("exam-per-url", "8642", per_exam_url, false)
+        .await;
+    let per_exam = send(
+        &harness.app,
+        unlock_request_for("exam-per-url", "8642", "0099999992", &[]),
+    )
+    .await;
+    assert_eq!(per_exam.status, StatusCode::OK, "{}", per_exam.text);
+    assert_eq!(per_exam.body["url"], json!(per_exam_url));
+
+    // The exam collection route still resolves beside the unlock child route.
+    let list = send(&harness.app, request(Method::GET, "/api/exams", &[], None)).await;
+    assert_eq!(list.status, StatusCode::OK, "{}", list.text);
+    assert_eq!(list.body["exams"].as_array().expect("exams").len(), 3);
+    assert!(list.body["exams"]
+        .as_array()
+        .expect("exams")
+        .iter()
+        .all(|exam| exam.get("pin").is_none()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn student_unlock_rate_limit_ignores_spoofed_forwarding_and_trusts_configured_proxy() {
+    // Untrusted peer: spoofed X-Forwarded-For values share one bucket.
+    let untrusted = harness().await;
+    untrusted.seed_exam("exam-rl", "2468", "", true).await;
+    for index in 0..8 {
+        let forwarded = format!("203.0.113.{index}");
+        let reply = send(
+            &untrusted.app,
+            unlock_request(
+                "exam-rl",
+                "0000",
+                &[("x-forwarded-for", forwarded.as_str())],
+            ),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.text);
+    }
+    let limited = send(
+        &untrusted.app,
+        unlock_request("exam-rl", "0000", &[("x-forwarded-for", "203.0.113.99")]),
+    )
+    .await;
+    assert_eq!(
+        limited.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        limited.text
+    );
+    assert!(limited.headers.contains_key(header::RETRY_AFTER));
+
+    // Trusted proxy: distinct forwarded clients get independent buckets.
+    let trusted = harness_with_config(Config {
+        session_secret: Some(SecretString::new(SESSION_SECRET)),
+        cookie_secure: false,
+        allowed_origins: vec![ALLOWED_ORIGIN.to_owned()],
+        exit_pin: Some(SecretString::new(EXIT_PIN)),
+        google_form_url: GLOBAL_FORM_URL.to_owned(),
+        trusted_proxies: vec![
+            examshield_backend::config::IpNet::parse("10.0.0.0/8").expect("trusted proxy")
+        ],
+        ..Config::default()
+    })
+    .await;
+    trusted.seed_exam("exam-trusted", "2468", "", true).await;
+
+    for index in 1..=9 {
+        let forwarded = format!("198.51.100.{index}");
+        let reply = send(
+            &trusted.app,
+            unlock_request(
+                "exam-trusted",
+                "0000",
+                &[("x-forwarded-for", forwarded.as_str())],
+            ),
+        )
+        .await;
+        assert_eq!(
+            reply.status,
+            StatusCode::FORBIDDEN,
+            "distinct forwarded client {index}: {}",
+            reply.text
+        );
+    }
+
+    // Repeating one forwarded client still exhausts its own bucket.
+    for _ in 0..8 {
+        let reply = send(
+            &trusted.app,
+            unlock_request(
+                "exam-trusted",
+                "0000",
+                &[("x-forwarded-for", "198.51.100.50")],
+            ),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    }
+    let limited = send(
+        &trusted.app,
+        unlock_request(
+            "exam-trusted",
+            "0000",
+            &[("x-forwarded-for", "198.51.100.50")],
+        ),
+    )
+    .await;
+    assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
 }
