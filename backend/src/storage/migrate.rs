@@ -37,11 +37,18 @@ pub struct Migration<'a> {
 /// The committed migration set, in ascending version order.
 ///
 /// Adding a migration means committing the SQL file and appending it here so
-/// the exact reviewed text is compiled into the migration command.
-pub const MIGRATIONS: &[Migration<'static>] = &[Migration {
-    version: "0001_initial",
-    sql: include_str!("../../migrations/0001_initial.sql"),
-}];
+/// the exact reviewed text is compiled into the migration command. `0002`
+/// creates the shared rate-limit buckets consumed by [`crate::rate_limit`].
+pub const MIGRATIONS: &[Migration<'static>] = &[
+    Migration {
+        version: "0001_initial",
+        sql: include_str!("../../migrations/0001_initial.sql"),
+    },
+    Migration {
+        version: "0002_rate_limits",
+        sql: include_str!("../../migrations/0002_rate_limits.sql"),
+    },
+];
 
 /// Returns the committed migration set.
 pub fn embedded_migrations() -> &'static [Migration<'static>] {
@@ -646,11 +653,17 @@ mod tests {
     }
 
     #[test]
-    fn committed_migration_is_present_and_checksummed() {
+    fn committed_migrations_are_present_and_checksummed() {
         let migrations = embedded_migrations();
-        assert_eq!(migrations.len(), 1);
+        assert_eq!(migrations.len(), 2);
         assert_eq!(migrations[0].version, "0001_initial");
-        assert_eq!(checksum_hex(migrations[0].sql).len(), 64);
+        assert_eq!(migrations[1].version, "0002_rate_limits");
+        for migration in migrations {
+            assert_eq!(checksum_hex(migration.sql).len(), 64);
+        }
         assert!(migrations[0].sql.contains("CREATE TABLE schema_migrations"));
+        assert!(migrations[1]
+            .sql
+            .contains("CREATE TABLE rate_limit_buckets"));
     }
 }
