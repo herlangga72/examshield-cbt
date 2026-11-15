@@ -454,7 +454,7 @@ function ledgerColumnShape() {
 /** @param {unknown} value */
 function normalizeDefault(value) {
 	if (value === null || value === undefined) return null;
-	return canonicalizeSql(value);
+	return stripOuterParentheses(canonicalSqlTokens(value)).join('\u0001');
 }
 
 /**
@@ -470,6 +470,19 @@ function normalizeDefault(value) {
  * @returns {string}
  */
 export function canonicalizeSql(value) {
+	return canonicalSqlTokens(value).join('\u0001');
+}
+
+/**
+ * Tokenize and apply only reviewed, semantics-preserving normalizations:
+ *  - `!=` and `<>` are the same SQLite operator;
+ *  - adjacent column constraints `PRIMARY KEY NOT NULL` and
+ *    `NOT NULL PRIMARY KEY` are order-equivalent.
+ *
+ * @param {unknown} value
+ * @returns {string[]}
+ */
+function canonicalSqlTokens(value) {
 	const sql = String(value ?? '');
 	const tokens = [];
 	let index = 0;
@@ -560,7 +573,62 @@ export function canonicalizeSql(value) {
 	while (tokens.length > 0 && tokens[tokens.length - 1] === 'op:;') {
 		tokens.pop();
 	}
-	return tokens.join('\u0001');
+
+	for (let position = 0; position < tokens.length; position += 1) {
+		if (tokens[position] === 'op:!=') tokens[position] = 'op:<>';
+	}
+
+	for (let position = 0; position + 3 < tokens.length; position += 1) {
+		if (
+			tokens[position] === 'word:primary' &&
+			tokens[position + 1] === 'word:key' &&
+			tokens[position + 2] === 'word:not' &&
+			tokens[position + 3] === 'word:null'
+		) {
+			tokens.splice(
+				position,
+				4,
+				'word:not',
+				'word:null',
+				'word:primary',
+				'word:key'
+			);
+			position += 3;
+		}
+	}
+
+	return tokens;
+}
+
+/**
+ * Remove parentheses that wrap the entire expression. This is used only for
+ * PRAGMA `dflt_value` expressions, where hosted SQLite may add a redundant
+ * outer pair. A partially wrapping pair such as `(a) + (b)` is not changed.
+ * @param {string[]} tokens
+ */
+function stripOuterParentheses(tokens) {
+	let result = tokens;
+	while (result.length >= 2 && result[0] === 'op:(' && result[result.length - 1] === 'op:)') {
+		let depth = 0;
+		let wrapsWholeExpression = true;
+		for (let index = 0; index < result.length; index += 1) {
+			if (result[index] === 'op:(') depth += 1;
+			if (result[index] === 'op:)') {
+				depth -= 1;
+				if (depth < 0) {
+					wrapsWholeExpression = false;
+					break;
+				}
+				if (depth === 0 && index !== result.length - 1) {
+					wrapsWholeExpression = false;
+					break;
+				}
+			}
+		}
+		if (!wrapsWholeExpression || depth !== 0) break;
+		result = result.slice(1, -1);
+	}
+	return result;
 }
 
 /**

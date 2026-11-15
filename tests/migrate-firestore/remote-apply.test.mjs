@@ -208,7 +208,7 @@ async function startMockHrana(options = {}) {
 						dflt_value:
 							row.dflt_value === null || row.dflt_value === undefined
 								? row.dflt_value
-								: hostedNormalizeSql(row.dflt_value)
+								: `(${hostedNormalizeSql(row.dflt_value)})`
 					}));
 					results.push(rowResult(columns, rewritten));
 					continue;
@@ -380,6 +380,29 @@ function hostedNormalizeSql(sql) {
 
 	while (tokens.length > 0 && tokens[tokens.length - 1].kind === 'op' && tokens[tokens.length - 1].text === ';') {
 		tokens.pop();
+	}
+
+	for (const token of tokens) {
+		if (token.kind === 'op' && token.text === '<>') token.text = '!=';
+	}
+	for (let position = 0; position + 3 < tokens.length; position += 1) {
+		if (
+			tokens[position].kind === 'word' &&
+			tokens[position].text === 'primary' &&
+			tokens[position + 1].text === 'key' &&
+			tokens[position + 2].text === 'not' &&
+			tokens[position + 3].text === 'null'
+		) {
+			tokens.splice(
+				position,
+				4,
+				{ kind: 'word', text: 'not' },
+				{ kind: 'word', text: 'null' },
+				{ kind: 'word', text: 'primary' },
+				{ kind: 'word', text: 'key' }
+			);
+			position += 3;
+		}
 	}
 
 	let output = '';
@@ -780,6 +803,22 @@ CREATE TABLE t (
 		canonicalizeSql('id TEXT PRIMARY KEY NOT NULL'),
 		canonicalizeSql('id TEXT PRIMARY KEY')
 	);
+
+	// Reviewed equivalences used by hosted SQLite.
+	assert.equal(canonicalizeSql('a <> b'), canonicalizeSql('a != b'));
+	assert.equal(
+		canonicalizeSql('id TEXT PRIMARY KEY NOT NULL'),
+		canonicalizeSql('id TEXT NOT NULL PRIMARY KEY')
+	);
+
+	// The equivalences are narrow and must not hide other changes.
+	assert.notEqual(canonicalizeSql('a <> b'), canonicalizeSql('a = b'));
+	assert.notEqual(canonicalizeSql('a <> b'), canonicalizeSql('a <= b'));
+	assert.notEqual(
+		canonicalizeSql('id TEXT PRIMARY KEY NOT NULL'),
+		canonicalizeSql('id TEXT PRIMARY KEY')
+	);
+	assert.notEqual(canonicalizeSql('(a) + (b)'), canonicalizeSql('a + b'));
 });
 
 test('hosted-normalized schema (comments stripped, case and punctuation changed) passes', async () => {
@@ -822,6 +861,11 @@ test('semantic schema changes fail closed despite hosted normalization', async (
 			name: 'attempts_reject_revision_edit',
 			from: 'BEFORE UPDATE OF revision',
 			to: 'AFTER UPDATE OF revision'
+		},
+		{
+			name: 'accounts',
+			from: "DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+			to: "DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now2'))"
 		}
 	];
 
