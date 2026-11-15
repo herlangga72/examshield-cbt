@@ -1,55 +1,109 @@
-# Bun compile.aot and compile.trim are canary-only in the 1.4.x line.
-# Pin the canary digest so CI/CD builds are reproducible. Override BUN_IMAGE
-# to test a newer canary before updating this digest.
-ARG BUN_IMAGE=oven/bun:canary@sha256:2d64ae2d0789e0db8f6cbaac3c6197e81fa9fae1aa741ff6c291277e127f495e
-FROM ${BUN_IMAGE} AS build
+# syntax=docker/dockerfile:1.7
+#
+# ExamShield staging container: one immutable image with the Rust API binary
+# and the client-rendered SvelteKit assets. Build arguments are pinned by
+# digest so the same inputs produce the same image.
+#
+# This image is for the private staging service only. It contains no secrets,
+# no production database credentials, and no local development files. The
+# Turso URL/token and session/bootstrap secrets are injected at runtime from
+# Secret Manager (see docs/deploy/staging-container.md).
+#
+# Build prerequisites:
+#   - Phase F1/F2 produces an adapter-static SPA in build/index.html with
+#     ssr = false. The frontend stage fails closed instead of shipping
+#     adapter-node server files or unchecked assets. See the documentation.
+#   - backend/Cargo.lock is the locked dependency graph; do not build with
+#     floating versions.
+
+# Bun stable is sufficient for `bun install` + `vite build`; the canary
+# compile.aot feature used by the legacy Bun server is not part of this image.
+ARG BUN_IMAGE=oven/bun:1.4.2-debian@sha256:4f6e31d1a54d6a3dd312daef655fc998101b5043d52e12592ac293ef04b9bc73
+# Keep in lockstep with backend/rust-toolchain.toml.
+ARG RUST_IMAGE=rust:1.94.1-bookworm@sha256:6ae102bdbf528294bc79ad6e1fae682f6f7c2a6e6621506ba959f9685b308a55
+# Distroless cc includes glibc and CA roots, and runs as UID/GID 65532.
+ARG RUNTIME_IMAGE=gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
+
+# ---------------------------------------------------------------------------
+# Frontend: install locked dependencies and build a static SPA.
+# ---------------------------------------------------------------------------
+FROM ${BUN_IMAGE} AS frontend-build
 
 WORKDIR /app
 
-RUN apt-get update \
-	&& apt-get install -y --no-install-recommends python3 make g++ ca-certificates \
-	&& rm -rf /var/lib/apt/lists/*
-
+# Copy only build inputs. The repository .dockerignore also removes .env files,
+# credentials, local builds, and test artifacts from the context.
 COPY package.json bun.lock ./
+COPY *.js *.json *.toml ./
 RUN bun install --frozen-lockfile
 
-COPY . .
-RUN bun run build
-RUN bun scripts/build-aot-binary.mjs
-RUN mkdir -p /app/runtime-tmp && chmod 1777 /app/runtime-tmp && touch /app/runtime-tmp/.keep
-RUN printf 'root:x:0:0:root:/root:/sbin/nologin\nnonroot:x:65532:65532:nonroot:/home/nonroot:/sbin/nologin\n' > /app/passwd
-RUN printf 'root:x:0:\nnonroot:x:65532:\n' > /app/group
+COPY src ./src
+COPY static ./static
 
-# Scratch keeps the image small. The copied libraries are the runtime set
-# reported by ldd for the compiled Bun binary plus NSS/DNS and CA roots.
-FROM scratch AS runtime
+# adapter-static writes the SPA document and hashed assets here. Keep it
+# configurable because the exact output directory is part of the Phase F1/F2
+# implementation, but require an index.html fallback before accepting a build.
+ARG STATIC_BUILD_DIR=build
+RUN bun run build
+
+RUN set -eu; \
+	if [ ! -f "${STATIC_BUILD_DIR}/index.html" ]; then \
+		echo "ERROR: frontend build has no ${STATIC_BUILD_DIR}/index.html." >&2; \
+		echo "SvelteKit must use @sveltejs/adapter-static with an index.html fallback and ssr = false." >&2; \
+		echo "This image intentionally refuses to package legacy adapter-node output." >&2; \
+		exit 1; \
+	fi; \
+	if [ -d "${STATIC_BUILD_DIR}/server" ]; then \
+		echo "ERROR: ${STATIC_BUILD_DIR}/server exists; adapter-node output is not deployable behind the Rust static handler." >&2; \
+		exit 1; \
+	fi; \
+	node check-static-build.js "${STATIC_BUILD_DIR}"; \
+	mkdir -p /out; \
+	cp -a "${STATIC_BUILD_DIR}" /out/static
+
+# ---------------------------------------------------------------------------
+# Backend: compile the Rust service in release mode against the lockfile.
+# ---------------------------------------------------------------------------
+FROM ${RUST_IMAGE} AS backend-build
+
+WORKDIR /src
+
+# libsql-ffi builds SQLite through cmake and bindgen, so the builder needs a
+# C/C++ toolchain plus libclang even though production uses only remote Turso.
+RUN apt-get update \
+	&& apt-get install -y --no-install-recommends \
+		ca-certificates \
+		clang \
+		cmake \
+		libclang-dev \
+		pkg-config \
+	&& rm -rf /var/lib/apt/lists/*
+
+COPY backend/Cargo.toml backend/Cargo.lock backend/rust-toolchain.toml ./
+COPY backend/src ./src
+COPY backend/migrations ./migrations
+
+RUN cargo build --release --locked --bin examshield-backend
+
+# ---------------------------------------------------------------------------
+# Runtime: distroless, non-root, no shell, no package manager, no secrets.
+# ---------------------------------------------------------------------------
+FROM ${RUNTIME_IMAGE} AS runtime
 
 WORKDIR /app
 
-ENV NODE_ENV=production
-ENV PORT=8080
-ENV HOST=0.0.0.0
-ENV DATA_DIR=/tmp/data
-ENV HOME=/tmp
+# Runtime contract used by backend/src/config.rs and backend/src/router.rs.
+# STATIC_DIR must point at the same assets copied below; unknown /api/* paths
+# return JSON 404 and extensionless paths fall back to index.html.
+ENV PORT=8080 \
+	STATIC_DIR=/app/static \
+	RUST_LOG=examshield_backend=info,tower_http=info
 
-COPY --from=build --chown=65532:65532 /app/examshield /app/examshield
-COPY --from=build --chown=65532:65532 /app/runtime-tmp/ /tmp/
-COPY --from=build /app/passwd /etc/passwd
-COPY --from=build /app/group /etc/group
-COPY --from=build /lib64/ld-linux-x86-64.so.2 /lib64/ld-linux-x86-64.so.2
-COPY --from=build /lib/x86_64-linux-gnu/libc.so.6 /lib/x86_64-linux-gnu/libc.so.6
-COPY --from=build /lib/x86_64-linux-gnu/libpthread.so.0 /lib/x86_64-linux-gnu/libpthread.so.0
-COPY --from=build /lib/x86_64-linux-gnu/libdl.so.2 /lib/x86_64-linux-gnu/libdl.so.2
-COPY --from=build /lib/x86_64-linux-gnu/libm.so.6 /lib/x86_64-linux-gnu/libm.so.6
-COPY --from=build /lib/x86_64-linux-gnu/libnss_compat.so.2 /lib/x86_64-linux-gnu/libnss_compat.so.2
-COPY --from=build /lib/x86_64-linux-gnu/libnss_dns.so.2 /lib/x86_64-linux-gnu/libnss_dns.so.2
-COPY --from=build /lib/x86_64-linux-gnu/libnss_files.so.2 /lib/x86_64-linux-gnu/libnss_files.so.2
-COPY --from=build /lib/x86_64-linux-gnu/libresolv.so.2 /lib/x86_64-linux-gnu/libresolv.so.2
-COPY --from=build /etc/nsswitch.conf /etc/nsswitch.conf
-COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=backend-build --chown=65532:65532 /src/target/release/examshield-backend /app/examshield-backend
+COPY --from=frontend-build --chown=65532:65532 /out/static /app/static
 
 USER 65532:65532
 
 EXPOSE 8080
 
-ENTRYPOINT ["./examshield"]
+ENTRYPOINT ["/app/examshield-backend"]

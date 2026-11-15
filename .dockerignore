@@ -1,17 +1,66 @@
-node_modules
-.svelte-kit
-build
-examshield
-data
+# Keep the build context small and free of secrets, local data, and stale
+# artifacts. Docker builds must never depend on a developer's .env file.
+
+# Version control and editors
 .git
-.firebase
-.npmrc
+.gitignore
+.vscode
+
+# Secrets and credentials (the example file is documentation only)
 .env
 .env.*
+**/.env
+**/.env.*
 !.env.example
+.npmrc
 .deploy-credentials.txt
-*.log
+.deploy-credentials.example.txt
+**/.deploy-credentials*
+**/*serviceAccount*.json
+**/*firebase-adminsdk*.json
+**/service-account*.json
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+
+# Local data and emulator state
+data
+**/data
+.firebase
 firebase-debug.log
 firestore-debug.log
 ui-debug.log
+*.log
+
+# Installed dependencies and generated output
+node_modules
+**/node_modules
+.svelte-kit
+build
+**/build
+backend/target
+target
+examshield
+
+# Tests, reports, and development-only material
+test-results
+playwright-report
+blob-report
+playwright/.cache
+.superpowers
+.github
+e2e
+tests
+backend/tests
+docs
 docs/archive
+
+# Local images / archives that must not enter a layer
+*.jpeg
+*.jpg
+*.png.tmp
+
+# OS noise
+.DS_Store
+Thumbs.db
