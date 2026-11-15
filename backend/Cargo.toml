@@ -13,6 +13,17 @@ hmac = "0.12"
 rand_core = { version = "0.6", features = ["getrandom"] }
 sha2 = "0.10"
 axum = "0.8"
+hyper = { version = "0.14", default-features = false, features = [
+    "client",
+    "http1",
+    "tcp",
+] }
+hyper-rustls = { version = "0.25", default-features = false, features = [
+    "http1",
+    "native-tokio",
+    "ring",
+    "tls12",
+] }
 libsql = { version = "=0.10.0", default-features = false, features = [
     "remote",
     "tls",
@@ -24,6 +35,7 @@ serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = [
     "fs",
+    "io-util",
     "macros",
     "net",
     "rt-multi-thread",
