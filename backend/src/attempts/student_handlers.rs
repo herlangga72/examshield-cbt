@@ -9,6 +9,7 @@
 //! | POST | `/api/attempts/{id}/resume` | page reload / reconnect |
 //! | POST | `/api/attempts/{id}/exit` | supervisor-PIN end |
 //! | POST | `/api/attempts/{id}/violations` | proctoring counter |
+//! | POST | `/api/attempts/{id}/unlock` | student unlock code |
 //!
 //! # Wiring
 //!
@@ -43,23 +44,42 @@
 //!   unlock code cannot be serialized accidentally. The resolved form URL is
 //!   returned as the top-level `url` field, matching the legacy contract.
 //!
-//! # Intentionally not implemented here
+//! # Rate limiting
 //!
-//! Per-address/per-attempt rate limiting (inventory section 9) needs the shared
-//! limiter from Task C1 and is left to the coordinator. `POST
-//! /api/attempts/{id}/unlock` (student unlock code) lives in Task D3's unlock
-//! handler, not this student module.
+//! Every student endpoint applies the legacy per-instance fixed-window limits
+//! from inventory section 9 before parsing the body or touching storage:
+//!
+//! * exam unlock: 8 requests per 5 minutes per address and exam;
+//! * heartbeat: 120 per minute per address and attempt;
+//! * resume: 60 per minute per address and attempt;
+//! * exit: 6 per 5 minutes per address and attempt;
+//! * violations: 60 per minute per address and attempt;
+//! * attempt unlock: 6 per 5 minutes per address and attempt.
+//!
+//! A successful exam PIN check or supervisor PIN check clears its bucket, and a
+//! successful student unlock clears its bucket. A denied request returns the
+//! legacy `429` body and `Retry-After` seconds. Buckets live in memory in this
+//! process, so they are **not** a shared multi-instance control. Deployments
+//! with more than one service instance still need a shared rate limiter (or an
+//! independently reviewed protective alternative) before promotion.
+//!
+//! Requests without a socket peer address, or with an empty one, share the
+//! `unknown` bucket, which fails safe by throttling all such callers together.
 
 use std::{
+    net::SocketAddr,
     sync::{
         atomic::{AtomicI64, Ordering},
         Arc,
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use axum::{
-    extract::{rejection::JsonRejection, Path, State},
+    extract::{
+        rejection::{ExtensionRejection, JsonRejection},
+        ConnectInfo, Path, State,
+    },
     http::{header, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::post,
@@ -71,8 +91,11 @@ use serde_json::{json, Value};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::attempts::lifecycle::{AttemptError, StartRequest};
-use crate::attempts::model::{trim_truncate, ClientAttempt, ClientStatus, ExamSnapshot};
+use crate::attempts::model::{
+    rotate_unlock_code, trim_truncate, ClientAttempt, ClientStatus, ExamSnapshot,
+};
 use crate::attempts::repository::{AttemptRepository, AttemptRepositoryError};
+use crate::auth::rate_limit::{rate_key, RateLimitDecision, RateLimiter};
 use crate::exams::repository::{resolve_form_url, ExamRepository, PublicExam};
 use crate::storage::Store;
 
@@ -88,6 +111,31 @@ pub const MAX_STUDENT_NAME_LENGTH: usize = 120;
 pub const MAX_NISN_LENGTH: usize = 40;
 /// Default exit reason when the request omits one.
 pub const DEFAULT_EXIT_REASON: &str = "Ujian diakhiri dengan PIN guru";
+
+/// Exam PIN attempts per client address and exam in [`EXAM_UNLOCK_WINDOW`].
+pub const EXAM_UNLOCK_LIMIT: u32 = 8;
+/// Exam PIN rate-limit window.
+pub const EXAM_UNLOCK_WINDOW: Duration = Duration::from_secs(5 * 60);
+/// Student unlock-code attempts per address and attempt.
+pub const ATTEMPT_UNLOCK_LIMIT: u32 = 6;
+/// Student unlock-code window.
+pub const ATTEMPT_UNLOCK_WINDOW: Duration = Duration::from_secs(5 * 60);
+/// Heartbeat requests per address and attempt.
+pub const HEARTBEAT_LIMIT: u32 = 120;
+/// Heartbeat window.
+pub const HEARTBEAT_WINDOW: Duration = Duration::from_secs(60);
+/// Resume requests per address and attempt.
+pub const RESUME_LIMIT: u32 = 60;
+/// Resume window.
+pub const RESUME_WINDOW: Duration = Duration::from_secs(60);
+/// Supervisor-PIN exit attempts per address and attempt.
+pub const EXIT_LIMIT: u32 = 6;
+/// Exit window.
+pub const EXIT_WINDOW: Duration = Duration::from_secs(5 * 60);
+/// Violation reports per address and attempt.
+pub const VIOLATION_LIMIT: u32 = 60;
+/// Violation window.
+pub const VIOLATION_WINDOW: Duration = Duration::from_secs(60);
 
 const INVALID_DEVICE_MESSAGE: &str = "Identitas perangkat tidak valid.";
 const MISSING_STUDENT_MESSAGE: &str = "Nama dan NISN wajib diisi.";
@@ -183,6 +231,7 @@ pub struct StudentState {
     store: Store,
     clock: Arc<dyn Clock>,
     random: Arc<dyn RandomSource>,
+    rate_limiter: Arc<RateLimiter>,
     exit_pin: Option<String>,
     global_form_url: Option<String>,
 }
@@ -197,6 +246,7 @@ impl StudentState {
             store,
             clock: Arc::new(SystemClock),
             random: Arc::new(SecureRandom),
+            rate_limiter: Arc::new(RateLimiter::new()),
             exit_pin: None,
             global_form_url: None,
         }
@@ -209,6 +259,12 @@ impl StudentState {
 
     pub fn with_random(mut self, random: Arc<dyn RandomSource>) -> Self {
         self.random = random;
+        self
+    }
+
+    /// Replaces the per-process limiter, for tests or supervisor wiring.
+    pub fn with_rate_limiter(mut self, limiter: Arc<RateLimiter>) -> Self {
+        self.rate_limiter = limiter;
         self
     }
 
@@ -242,6 +298,7 @@ pub fn student_routes(state: StudentState) -> Router {
         .route("/api/attempts/{id}/resume", post(resume))
         .route("/api/attempts/{id}/exit", post(exit))
         .route("/api/attempts/{id}/violations", post(violations))
+        .route("/api/attempts/{id}/unlock", post(unlock_attempt))
         .with_state(state)
         // Student payloads carry the form URL and server time; never let a
         // cache retain them.
@@ -257,9 +314,16 @@ pub fn student_routes(state: StudentState) -> Router {
 
 async fn unlock(
     State(state): State<StudentState>,
+    connect: Result<ConnectInfo<SocketAddr>, ExtensionRejection>,
     Path(exam_id): Path<String>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> Response {
+    let address = client_address(connect);
+    let key = rate_key(&address, &format!("exam-unlock:{exam_id}"));
+    if let Some(response) = check_rate(&state, &key, EXAM_UNLOCK_LIMIT, EXAM_UNLOCK_WINDOW) {
+        return response;
+    }
+
     let exams = ExamRepository::new(&state.store);
     let exam = match exams.find(&exam_id).await {
         Ok(Some(exam)) => exam,
@@ -287,6 +351,7 @@ async fn unlock(
     if !safe_equal(pin, &exam.pin) {
         return problem(StatusCode::FORBIDDEN, WRONG_EXAM_PIN_MESSAGE, None);
     }
+    state.rate_limiter.reset(&key);
 
     let now = state.now();
     let snapshot = ExamSnapshot {
@@ -342,9 +407,16 @@ async fn unlock(
 
 async fn heartbeat(
     State(state): State<StudentState>,
+    connect: Result<ConnectInfo<SocketAddr>, ExtensionRejection>,
     Path(attempt_id): Path<String>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> Response {
+    let address = client_address(connect);
+    let key = rate_key(&address, &format!("attempt-heartbeat:{attempt_id}"));
+    if let Some(response) = check_rate(&state, &key, HEARTBEAT_LIMIT, HEARTBEAT_WINDOW) {
+        return response;
+    }
+
     let body = match body {
         Ok(Json(body)) => body,
         Err(_) => return problem(StatusCode::BAD_REQUEST, MALFORMED_JSON_MESSAGE, None),
@@ -379,9 +451,16 @@ async fn heartbeat(
 
 async fn resume(
     State(state): State<StudentState>,
+    connect: Result<ConnectInfo<SocketAddr>, ExtensionRejection>,
     Path(attempt_id): Path<String>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> Response {
+    let address = client_address(connect);
+    let key = rate_key(&address, &format!("attempt-resume:{attempt_id}"));
+    if let Some(response) = check_rate(&state, &key, RESUME_LIMIT, RESUME_WINDOW) {
+        return response;
+    }
+
     let body = match body {
         Ok(Json(body)) => body,
         Err(_) => return problem(StatusCode::BAD_REQUEST, MALFORMED_JSON_MESSAGE, None),
@@ -432,9 +511,16 @@ async fn resume(
 
 async fn exit(
     State(state): State<StudentState>,
+    connect: Result<ConnectInfo<SocketAddr>, ExtensionRejection>,
     Path(attempt_id): Path<String>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> Response {
+    let address = client_address(connect);
+    let key = rate_key(&address, &format!("attempt-exit:{attempt_id}"));
+    if let Some(response) = check_rate(&state, &key, EXIT_LIMIT, EXIT_WINDOW) {
+        return response;
+    }
+
     let body = match body {
         Ok(Json(body)) => body,
         Err(_) => return problem(StatusCode::BAD_REQUEST, MALFORMED_JSON_MESSAGE, None),
@@ -447,6 +533,7 @@ async fn exit(
     if !safe_equal(pin.trim(), state.exit_pin()) {
         return problem(StatusCode::UNAUTHORIZED, WRONG_EXIT_PIN_MESSAGE, None);
     }
+    state.rate_limiter.reset(&key);
 
     // `??` in the legacy handler only replaces a missing/null reason; an
     // explicit empty string is trimmed and kept.
@@ -468,9 +555,16 @@ async fn exit(
 
 async fn violations(
     State(state): State<StudentState>,
+    connect: Result<ConnectInfo<SocketAddr>, ExtensionRejection>,
     Path(attempt_id): Path<String>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> Response {
+    let address = client_address(connect);
+    let key = rate_key(&address, &format!("attempt-violation:{attempt_id}"));
+    if let Some(response) = check_rate(&state, &key, VIOLATION_LIMIT, VIOLATION_WINDOW) {
+        return response;
+    }
+
     let body = match body {
         Ok(Json(body)) => body,
         Err(_) => return problem(StatusCode::BAD_REQUEST, MALFORMED_JSON_MESSAGE, None),
@@ -502,9 +596,91 @@ async fn violations(
     }
 }
 
+async fn unlock_attempt(
+    State(state): State<StudentState>,
+    connect: Result<ConnectInfo<SocketAddr>, ExtensionRejection>,
+    Path(attempt_id): Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Response {
+    let address = client_address(connect);
+    let key = rate_key(&address, &format!("attempt-unlock:{attempt_id}"));
+    if let Some(response) = check_rate(&state, &key, ATTEMPT_UNLOCK_LIMIT, ATTEMPT_UNLOCK_WINDOW) {
+        return response;
+    }
+
+    let body = match body {
+        Ok(Json(body)) => body,
+        Err(_) => return problem(StatusCode::BAD_REQUEST, MALFORMED_JSON_MESSAGE, None),
+    };
+    let client_id = trim_truncate(&field_string(&body, "clientId"), MAX_CLIENT_ID_LENGTH);
+    if client_id.chars().count() < MIN_CLIENT_ID_LENGTH {
+        return problem(StatusCode::BAD_REQUEST, INVALID_DEVICE_MESSAGE, None);
+    }
+    let code = field_string(&body, "pin");
+
+    // The pre-read only supplies the previous code to the rotation helper. The
+    // ownership, status, code and counter decision still execute inside the
+    // repository's serialized transaction, so two concurrent requests cannot
+    // spend the same code.
+    let previous = match state.attempts.get(&attempt_id).await {
+        Ok(previous) => previous,
+        Err(error) => return internal(error),
+    };
+    let random = Arc::clone(&state.random);
+    let new_code = rotate_unlock_code(
+        previous
+            .as_ref()
+            .and_then(|attempt| attempt.unlock_code.as_deref())
+            .unwrap_or(""),
+        move || random.unlock_code(),
+    );
+    let now = state.now();
+
+    match state
+        .attempts
+        .unlock(&attempt_id, &client_id, code.trim(), &new_code, now)
+        .await
+    {
+        Ok(result) => {
+            state.rate_limiter.reset(&key);
+            let attempt = ClientAttempt::from_attempt(&result.attempt, now);
+            Json(json!({ "ok": true, "attempt": attempt })).into_response()
+        }
+        Err(error) => repository_problem(error, false),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+fn client_address(connect: Result<ConnectInfo<SocketAddr>, ExtensionRejection>) -> String {
+    connect
+        .ok()
+        .map(|ConnectInfo(address)| address.ip().to_string())
+        .unwrap_or_default()
+}
+
+fn check_rate(state: &StudentState, key: &str, limit: u32, window: Duration) -> Option<Response> {
+    let decision = state.rate_limiter.consume(key, limit, window);
+    (!decision.allowed).then(|| rate_limited(decision))
+}
+
+fn rate_limited(decision: RateLimitDecision) -> Response {
+    let message = format!(
+        "Terlalu banyak percobaan. Coba lagi dalam {} detik.",
+        decision.retry_after_seconds
+    );
+    let mut response = (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(json!({ "message": message })),
+    )
+        .into_response();
+    if let Ok(value) = HeaderValue::from_str(&decision.retry_after_seconds.to_string()) {
+        response.headers_mut().insert(header::RETRY_AFTER, value);
+    }
+    response
+}
 
 #[derive(Serialize)]
 struct ErrorBody<'a> {
