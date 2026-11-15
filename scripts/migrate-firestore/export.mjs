@@ -7,6 +7,8 @@
  *
  *  - talks only to the documented Firestore REST v1 endpoint;
  *  - pages every documented collection;
+ *  - supports either a final write-freeze export or a read-only point-in-time
+ *    rehearsal pinned to an explicit Firestore `readTime`;
  *  - rejects unknown root collections and any subcollection so data is never
  *    dropped silently;
  *  - preserves Firestore REST typed values and timestamp strings verbatim;
@@ -30,7 +32,7 @@ import {
 } from './lib/constants.mjs';
 import { MigrationError, errorMessage } from './lib/errors.mjs';
 
-export const EXPORTER_VERSION = '1.0.0';
+export const EXPORTER_VERSION = '1.1.0';
 
 /** Exact confirmation phrase required before any network request. */
 export const EXPORT_CONFIRMATION = 'WRITES_FROZEN';
@@ -41,20 +43,50 @@ export const EXPORT_COLLECTIONS = Object.freeze([...DOCUMENT_COLLECTIONS, SETTIN
 /** Firestore REST maximum page size for document and collection-id listings. */
 export const PAGE_SIZE = 300;
 
+/**
+ * Conservative upper bound for a rehearsal `readTime`.
+ *
+ * Google Firestore documents that `documents.list` and
+ * `listCollectionIds` accept a `readTime` within the past hour. Operators and
+ * the service may disagree slightly on the current time, and the export itself
+ * takes time, so this tool accepts at most 45 minutes instead of the full hour.
+ */
+export const REHEARSAL_READ_TIME_MAX_AGE_MS = 45 * 60 * 1000;
+
 const DEFAULT_ENDPOINT = 'https://firestore.googleapis.com/v1';
 const PROJECT_ID_PATTERN = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
 const DATABASE_ID_PATTERN = /^[a-z][a-z0-9-]{2,62}$/;
 const TOKEN_PATTERN = /^[\x21-\x7e]{16,16384}$/;
 const RETRYABLE_STATUS = new Set([408, 429, 500, 502, 503, 504]);
+const READ_TIME_PATTERN =
+	/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?Z$/;
+const USAGE_ERROR_CODES = new Set([
+	'usage',
+	'read-time-invalid',
+	'read-time-required',
+	'read-time-expired',
+	'read-time-future',
+	'read-time-not-allowed',
+	'rehearsal-confirmation-conflict'
+]);
 
 const USAGE = `ExamShield read-only Firestore snapshot exporter (v${EXPORTER_VERSION})
 
-Usage:
+Usage (final write-freeze export):
   node scripts/migrate-firestore/export.mjs \\
     --project <project-id> \\
     --database <database-id> \\
     --access-token-file <owner-only-file> \\
     --confirm-freeze ${EXPORT_CONFIRMATION} \\
+    --out <new-snapshot.json>
+
+Usage (read-only point-in-time rehearsal, no write freeze):
+  node scripts/migrate-firestore/export.mjs \\
+    --project <project-id> \\
+    --database <database-id> \\
+    --access-token-file <owner-only-file> \\
+    --rehearsal \\
+    --read-time 2026-11-16T05:00:00.000000Z \\
     --out <new-snapshot.json>
 
 Required:
@@ -64,10 +96,22 @@ Required:
   --access-token-file <p>   File containing a short-lived OAuth access token.
                             Must be a regular file, mode 0600/0400, and must
                             not be a .env file or a symlink.
-  --confirm-freeze ${EXPORT_CONFIRMATION}
-                            Attest that application writes are frozen for the
-                            whole export window.
   --out <new-file>          New snapshot path. Existing paths are refused.
+
+Mode (choose exactly one):
+  --confirm-freeze ${EXPORT_CONFIRMATION}
+                            Final cutover. Attest that application writes are
+                            frozen for the whole export window. Rejected with
+                            --rehearsal.
+  --rehearsal               Read a point-in-time snapshot without a write
+                            freeze. Requires --read-time and rejects
+                            --confirm-freeze.
+  --read-time <timestamp>   Exact UTC Firestore read time for --rehearsal, with
+                            microsecond precision and a trailing Z, for example
+                            2026-11-16T05:00:00.000000Z. Must be no more than
+                            ${REHEARSAL_READ_TIME_MAX_AGE_MS / 60_000} minutes old and not in the future.
+                            The identical value is sent to every listing and
+                            subcollection audit request.
 
 Options:
   --json                    Print a redacted JSON summary.
@@ -77,6 +121,7 @@ Options:
 Safety:
   * Read-only: only documents.list and documents:listCollectionIds are called.
   * Least privilege: use a service account with roles/datastore.viewer.
+  * Rehearsal mode is not a write freeze and must not be used for cutover.
   * Unknown root collections and any subcollection abort the export.
   * Document ids, field values, tokens, and response bodies are never logged.
   * The snapshot is written atomically with mode 0600 and never overwritten.
@@ -96,6 +141,8 @@ export function parseExportArgs(argv) {
 		outPath: null,
 		accessTokenFile: null,
 		confirmFreeze: null,
+		rehearsal: false,
+		readTime: null,
 		json: false,
 		quiet: false,
 		help: false
@@ -126,6 +173,12 @@ export function parseExportArgs(argv) {
 			case '--confirm-freeze':
 				options.confirmFreeze = next();
 				break;
+			case '--rehearsal':
+				options.rehearsal = true;
+				break;
+			case '--read-time':
+				options.readTime = next();
+				break;
 			case '--json':
 				options.json = true;
 				break;
@@ -142,6 +195,96 @@ export function parseExportArgs(argv) {
 	}
 
 	return options;
+}
+
+/**
+ * Validate and canonicalise an explicit Firestore `readTime`.
+ *
+ * Firestore timestamps have microsecond precision, so the accepted input is a
+ * UTC RFC 3339 string with an optional 1-6 digit fraction and a trailing `Z`.
+ * The canonical output always carries exactly six fractional digits, which
+ * makes every request use the same byte-identical value.
+ *
+ * @param {string} value
+ * @param {Date} now
+ * @returns {{ value: string, epochMs: number, ageMs: number }}
+ */
+export function normaliseRehearsalReadTime(value, now) {
+	if (typeof value !== 'string' || value === '' || value.trim() !== value) {
+		throw new MigrationError(
+			'read-time-invalid',
+			'--read-time must be one UTC timestamp such as 2026-11-16T05:00:00.000000Z.'
+		);
+	}
+	const match = READ_TIME_PATTERN.exec(value);
+	if (!match) {
+		throw new MigrationError(
+			'read-time-invalid',
+			'--read-time must be UTC RFC 3339 with a trailing Z and at most six fractional digits.'
+		);
+	}
+	const [, year, month, day, hour, minute, second, fraction = ''] = match;
+	const yearNumber = Number(year);
+	const monthNumber = Number(month);
+	const dayNumber = Number(day);
+	const hourNumber = Number(hour);
+	const minuteNumber = Number(minute);
+	const secondNumber = Number(second);
+	if (
+		monthNumber < 1 ||
+		monthNumber > 12 ||
+		dayNumber < 1 ||
+		dayNumber > 31 ||
+		hourNumber > 23 ||
+		minuteNumber > 59 ||
+		secondNumber > 59
+	) {
+		throw new MigrationError('read-time-invalid', '--read-time is not a real calendar timestamp.');
+	}
+
+	const micros = fraction.padEnd(6, '0');
+	const wholeSecondMs = Date.UTC(
+		yearNumber,
+		monthNumber - 1,
+		dayNumber,
+		hourNumber,
+		minuteNumber,
+		secondNumber
+	);
+	const calendar = new Date(wholeSecondMs);
+	if (
+		calendar.getUTCFullYear() !== yearNumber ||
+		calendar.getUTCMonth() !== monthNumber - 1 ||
+		calendar.getUTCDate() !== dayNumber ||
+		calendar.getUTCHours() !== hourNumber ||
+		calendar.getUTCMinutes() !== minuteNumber ||
+		calendar.getUTCSeconds() !== secondNumber
+	) {
+		throw new MigrationError('read-time-invalid', '--read-time is not a real calendar timestamp.');
+	}
+
+	const readTimeMicros = BigInt(wholeSecondMs) * 1000n + BigInt(micros);
+	const nowMs = now.getTime();
+	if (!Number.isFinite(nowMs)) {
+		throw new MigrationError('read-time-invalid', 'The exporter clock is not available.');
+	}
+	const nowMicros = BigInt(Math.trunc(nowMs)) * 1000n;
+	if (readTimeMicros > nowMicros) {
+		throw new MigrationError(
+			'read-time-future',
+			'--read-time must be in the past; a future timestamp cannot be read.'
+		);
+	}
+	const ageMicros = nowMicros - readTimeMicros;
+	if (ageMicros > BigInt(REHEARSAL_READ_TIME_MAX_AGE_MS) * 1000n) {
+		throw new MigrationError(
+			'read-time-expired',
+			`--read-time is older than the conservative ${REHEARSAL_READ_TIME_MAX_AGE_MS / 60_000}-minute rehearsal boundary; choose a more recent timestamp.`
+		);
+	}
+
+	const canonical = `${year}-${month}-${day}T${hour}:${minute}:${second}.${micros}Z`;
+	return { value: canonical, ageMs: Number(ageMicros / 1000n) };
 }
 
 /**
@@ -310,6 +453,7 @@ function defaultSleep(milliseconds) {
  *   fetchImpl?: typeof fetch,
  *   timeoutMs?: number,
  *   maxRetries?: number,
+ *   readTime?: string | null,
  *   sleep?: (milliseconds: number) => Promise<unknown>
  * }} options
  */
@@ -322,6 +466,7 @@ export function createFirestoreReadClient(options) {
 		fetchImpl = globalThis.fetch,
 		timeoutMs = 30_000,
 		maxRetries = 2,
+		readTime = null,
 		sleep = defaultSleep
 	} = options;
 
@@ -331,6 +476,9 @@ export function createFirestoreReadClient(options) {
 	assertProjectId(projectId);
 	assertDatabaseId(databaseId);
 	assertAccessToken(accessToken);
+	if (readTime !== null && typeof readTime !== 'string') {
+		throw new MigrationError('transport-invalid', 'The Firestore read time must be a string or null.');
+	}
 	let endpointUrl;
 	try {
 		endpointUrl = new URL(endpoint);
@@ -450,6 +598,7 @@ export function createFirestoreReadClient(options) {
 			}
 			const body = await requestJson('collection-id listing', 'POST', url, {
 				pageSize: PAGE_SIZE,
+				...(readTime ? { readTime } : {}),
 				...(pageToken ? { pageToken } : {})
 			});
 			const pageIds = body.collectionIds ?? [];
@@ -497,6 +646,7 @@ export function createFirestoreReadClient(options) {
 			}
 			const requestUrl = new URL(url);
 			requestUrl.searchParams.set('pageSize', String(PAGE_SIZE));
+			if (readTime) requestUrl.searchParams.set('readTime', readTime);
 			if (pageToken) requestUrl.searchParams.set('pageToken', pageToken);
 
 			const body = await requestJson(collection, 'GET', requestUrl.toString(), null);
@@ -663,7 +813,9 @@ export async function writeSnapshotAtomic(outPath, snapshot) {
  *   databaseId: string,
  *   outPath: string,
  *   accessToken: string,
- *   confirmation: string,
+ *   confirmation?: string | null,
+ *   rehearsal?: boolean,
+ *   readTime?: string | null,
  *   endpoint?: string,
  *   fetchImpl?: typeof fetch,
  *   timeoutMs?: number,
@@ -680,6 +832,8 @@ export async function exportSnapshot(options) {
 		outPath,
 		accessToken,
 		confirmation,
+		rehearsal = false,
+		readTime = null,
 		endpoint,
 		fetchImpl,
 		timeoutMs,
@@ -692,15 +846,40 @@ export async function exportSnapshot(options) {
 	assertProjectId(projectId);
 	assertDatabaseId(databaseId);
 	assertAccessToken(accessToken);
-	if (confirmation !== EXPORT_CONFIRMATION) {
-		throw new MigrationError(
-			'write-freeze-not-confirmed',
-			`Writes must be frozen for the export window; pass --confirm-freeze ${EXPORT_CONFIRMATION}.`
-		);
+	const startedAt = now();
+
+	/** @type {{ value: string, ageMs: number } | null} */
+	let rehearsalReadTime = null;
+	if (rehearsal) {
+		if (!readTime) {
+			throw new MigrationError(
+				'read-time-required',
+				'--rehearsal requires an explicit --read-time timestamp.'
+			);
+		}
+		if (confirmation !== null && confirmation !== undefined) {
+			throw new MigrationError(
+				'rehearsal-confirmation-conflict',
+				'--rehearsal must not be combined with --confirm-freeze; rehearsal is not a write freeze.'
+			);
+		}
+		rehearsalReadTime = normaliseRehearsalReadTime(readTime, startedAt);
+	} else {
+		if (readTime !== null && readTime !== undefined) {
+			throw new MigrationError(
+				'read-time-not-allowed',
+				'--read-time is only valid with --rehearsal; the final cutover export requires a write freeze.'
+			);
+		}
+		if (confirmation !== EXPORT_CONFIRMATION) {
+			throw new MigrationError(
+				'write-freeze-not-confirmed',
+				`Writes must be frozen for the export window; pass --confirm-freeze ${EXPORT_CONFIRMATION}.`
+			);
+		}
 	}
 	const resolvedOut = await assertNewOutputPath(outPath);
 
-	const startedAt = now();
 	const client = createFirestoreReadClient({
 		projectId,
 		databaseId,
@@ -709,6 +888,7 @@ export async function exportSnapshot(options) {
 		fetchImpl,
 		timeoutMs,
 		maxRetries,
+		readTime: rehearsalReadTime?.value ?? null,
 		sleep
 	});
 
@@ -801,8 +981,13 @@ export async function exportSnapshot(options) {
 			databaseId,
 			startedAt: startedAt.toISOString(),
 			completedAt: completedAt.toISOString(),
-			writeFreezeConfirmed: true,
-			consistency: 'collection-queries-not-transactional',
+			snapshotMode: rehearsalReadTime ? 'rehearsal-point-in-time' : 'write-freeze',
+			writeFreezeConfirmed: rehearsalReadTime ? false : true,
+			consistency: rehearsalReadTime
+				? 'point-in-time-readTime'
+				: 'collection-queries-not-transactional',
+			readTime: rehearsalReadTime ? rehearsalReadTime.value : null,
+			readTimeAgeMs: rehearsalReadTime ? rehearsalReadTime.ageMs : null,
 			collectionsPresent: [...rootCollections].sort(),
 			collectionsExported: [...EXPORT_COLLECTIONS],
 			subcollectionAudit: 'complete',
@@ -826,7 +1011,9 @@ export async function exportSnapshot(options) {
 		counts,
 		totalDocuments,
 		startedAt: snapshot.metadata.startedAt,
-		completedAt: snapshot.metadata.completedAt
+		completedAt: snapshot.metadata.completedAt,
+		snapshotMode: snapshot.metadata.snapshotMode,
+		readTime: snapshot.metadata.readTime
 	};
 }
 
@@ -841,20 +1028,22 @@ export function formatExportSummary(result) {
 		(collection) => `${collection}=${result.counts[collection] ?? 0}`
 	).join(', ');
 	return [
-		'Firestore read-only snapshot export complete',
+		`Firestore read-only snapshot export complete (${result.snapshotMode})`,
 		`Project: ${result.projectId}`,
 		`Database: ${result.databaseId}`,
 		`Documents: ${result.totalDocuments} (${countText})`,
 		`Output: ${result.path}`,
 		`SHA-256: ${result.sha256}`,
 		`Size: ${result.bytes} bytes`,
-		`Write freeze: confirmed (${EXPORT_CONFIRMATION})`
+		result.readTime
+			? `Point-in-time readTime: ${result.readTime} (no write freeze)`
+			: `Write freeze: confirmed (${EXPORT_CONFIRMATION})`
 	].join('\n');
 }
 
 /**
  * @param {string[]} [argv]
- * @param {{ fetchImpl?: typeof fetch }} [deps]
+ * @param {{ fetchImpl?: typeof fetch, now?: () => Date }} [deps]
  * @returns {Promise<number>}
  */
 export async function main(argv = process.argv.slice(2), deps = {}) {
@@ -873,10 +1062,22 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
 		!options.projectId ||
 		!options.databaseId ||
 		!options.outPath ||
-		!options.accessTokenFile ||
-		!options.confirmFreeze
+		!options.accessTokenFile
 	) {
-		console.error(`--project, --database, --access-token-file, --confirm-freeze, and --out are required.\n\n${USAGE}`);
+		console.error(`--project, --database, --access-token-file, and --out are required.\n\n${USAGE}`);
+		return 2;
+	}
+	if (options.rehearsal) {
+		if (!options.readTime) {
+			console.error(`--rehearsal requires --read-time.\n\n${USAGE}`);
+			return 2;
+		}
+		if (options.confirmFreeze) {
+			console.error(`--rehearsal must not be combined with --confirm-freeze.\n\n${USAGE}`);
+			return 2;
+		}
+	} else if (!options.confirmFreeze) {
+		console.error(`The final cutover export requires --confirm-freeze ${EXPORT_CONFIRMATION}.\n\n${USAGE}`);
 		return 2;
 	}
 
@@ -899,7 +1100,10 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
 			outPath: options.outPath,
 			accessToken,
 			confirmation: options.confirmFreeze,
-			fetchImpl: deps.fetchImpl
+			rehearsal: options.rehearsal,
+			readTime: options.readTime,
+			fetchImpl: deps.fetchImpl,
+			now: deps.now
 		});
 
 		if (options.json) {
@@ -910,6 +1114,8 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
 						projectId: result.projectId,
 						databaseId: result.databaseId,
 						exportedAt: result.exportedAt,
+						snapshotMode: result.snapshotMode,
+						readTime: result.readTime,
 						counts: result.counts,
 						totalDocuments: result.totalDocuments,
 						output: result.path,
@@ -929,7 +1135,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
 	} catch (error) {
 		if (error instanceof MigrationError) {
 			console.error(`Export failed [${error.code}]: ${error.message}`);
-			if (error.code === 'usage') return 2;
+			if (USAGE_ERROR_CODES.has(error.code)) return 2;
 			if (error.code === 'output-write-failed' || error.code === 'output-path-invalid') return 3;
 			return 1;
 		}

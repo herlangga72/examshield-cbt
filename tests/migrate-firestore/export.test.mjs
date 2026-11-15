@@ -8,10 +8,12 @@ import { loadSnapshot } from '../../scripts/migrate-firestore/lib/snapshot.mjs';
 import { transformSnapshot } from '../../scripts/migrate-firestore/lib/transform.mjs';
 import {
 	EXPORT_CONFIRMATION,
+	REHEARSAL_READ_TIME_MAX_AGE_MS,
 	createFirestoreReadClient,
 	exportSnapshot,
 	formatExportSummary,
 	main,
+	normaliseRehearsalReadTime,
 	parseExportArgs,
 	readAccessTokenFile
 } from '../../scripts/migrate-firestore/export.mjs';
@@ -662,4 +664,246 @@ test('the synthetic migration fixture remains the authority for tooling compatib
 	const fixture = JSON.parse(await readFile(FIXTURE_PATH, 'utf8'));
 	assert.equal(fixture.formatVersion, 1);
 	assert.ok(fixture.collections.accounts.length > 0);
+});
+
+const FIXED_NOW = new Date('2026-11-16T00:00:00.000Z');
+const REHEARSAL_READ_TIME = '2026-11-15T23:30:00.123456Z';
+
+test('rehearsal pins every listing, page, and subcollection audit to one readTime', async () => {
+	const directory = await mkdtemp(join(tmpdir(), 'examshield-export-'));
+	const out = join(directory, 'snapshot.json');
+	const mock = createMockFirestore({
+		rootPages: [
+			{ collectionIds: ['accounts', 'exams'], nextPageToken: 'root-page-2' },
+			{ token: 'root-page-2', collectionIds: ['attempts', 'logs', 'settings'] }
+		],
+		documentPages: {
+			accounts: [
+				{ documents: [restDoc('accounts', 'acc_1', accountFields())], nextPageToken: 'accounts-page-2' },
+				{ token: 'accounts-page-2', documents: [restDoc('accounts', 'acc_2', accountFields())] }
+			],
+			exams: [{ documents: [restDoc('exams', 'exam_1', examFields())] }],
+			attempts: [{ documents: [restDoc('attempts', 'attempt_1', attemptFields())] }],
+			logs: [{ documents: [restDoc('logs', 'log_1', logFields())] }],
+			settings: [{ documents: [restDoc('settings', 'portal', settingsFields())] }]
+		}
+	});
+
+	const result = await exportSnapshot({
+		projectId: PROJECT,
+		databaseId: DATABASE,
+		outPath: out,
+		accessToken: TOKEN,
+		rehearsal: true,
+		readTime: REHEARSAL_READ_TIME,
+		endpoint: ENDPOINT,
+		fetchImpl: mock.fetchImpl,
+		now: () => FIXED_NOW
+	});
+
+	assert.equal(result.snapshotMode, 'rehearsal-point-in-time');
+	assert.equal(result.readTime, REHEARSAL_READ_TIME);
+	assert.equal(result.totalDocuments, 6);
+	assert.equal(mock.calls.length, 2 + 6 + 6);
+
+	for (const call of mock.calls) {
+		if (call.path.endsWith(':listCollectionIds')) {
+			assert.equal(call.body.readTime, REHEARSAL_READ_TIME, `missing readTime on ${call.path}`);
+		} else {
+			assert.equal(call.query.readTime, REHEARSAL_READ_TIME, `missing readTime on ${call.path}`);
+		}
+	}
+
+	// The same value is used on a second page of both listing kinds.
+	const rootCalls = mock.calls.filter(
+		(call) => call.path.endsWith(':listCollectionIds') && call.path === `${ROOT}:listCollectionIds`
+	);
+	const accountsCalls = mock.calls.filter(
+		(call) => call.method === 'GET' && call.path === `${ROOT}/accounts`
+	);
+	assert.equal(rootCalls[1].body.pageToken, 'root-page-2');
+	assert.equal(rootCalls[1].body.readTime, REHEARSAL_READ_TIME);
+	assert.equal(accountsCalls[1].query.pageToken, 'accounts-page-2');
+	assert.equal(accountsCalls[1].query.readTime, REHEARSAL_READ_TIME);
+
+	const snapshot = JSON.parse(await readFile(out, 'utf8'));
+	assert.equal(snapshot.metadata.snapshotMode, 'rehearsal-point-in-time');
+	assert.equal(snapshot.metadata.writeFreezeConfirmed, false);
+	assert.equal(snapshot.metadata.consistency, 'point-in-time-readTime');
+	assert.equal(snapshot.metadata.readTime, REHEARSAL_READ_TIME);
+	assert.equal(snapshot.metadata.readTimeAgeMs, 1_799_876);
+	assert.equal(snapshot.metadata.startedAt, FIXED_NOW.toISOString());
+	assert.equal(snapshot.metadata.completedAt, FIXED_NOW.toISOString());
+
+	const loaded = await loadSnapshot(out);
+	assert.deepEqual(loaded.documents.accounts.map((document) => document.id), ['acc_1', 'acc_2']);
+});
+
+test('readTime validation is strict, canonical, and fails before any request', () => {
+	assert.deepEqual(normaliseRehearsalReadTime('2026-11-15T23:15:00Z', FIXED_NOW), {
+		value: '2026-11-15T23:15:00.000000Z',
+		ageMs: REHEARSAL_READ_TIME_MAX_AGE_MS
+	});
+	assert.deepEqual(normaliseRehearsalReadTime('2026-11-15T23:30:00.123Z', FIXED_NOW), {
+		value: '2026-11-15T23:30:00.123000Z',
+		ageMs: 1_799_877
+	});
+
+	const invalid = [
+		'',
+		'2026-11-15T23:30:00.1234567Z',
+		'2026-11-15T23:30:00.123456',
+		'2026-11-15T23:30:00.123456+00:00',
+		'2026-11-15 23:30:00Z',
+		'2026-02-31T00:00:00Z',
+		' 2026-11-15T23:30:00Z',
+		'2026-11-15T23:30:00Z '
+	];
+	for (const value of invalid) {
+		assert.throws(() => normaliseRehearsalReadTime(value, FIXED_NOW), {
+			code: 'read-time-invalid'
+		});
+	}
+	assert.throws(
+		() => normaliseRehearsalReadTime('2026-11-15T23:14:59.999Z', FIXED_NOW),
+		{ code: 'read-time-expired' }
+	);
+	assert.throws(
+		() => normaliseRehearsalReadTime('2026-11-16T00:00:00.000001Z', FIXED_NOW),
+		{ code: 'read-time-future' }
+	);
+});
+
+test('rehearsal mode requires readTime and cannot weaken the freeze mode', async () => {
+	const directory = await mkdtemp(join(tmpdir(), 'examshield-export-'));
+	const out = join(directory, 'snapshot.json');
+	const mock = createMockFirestore();
+	const base = {
+		projectId: PROJECT,
+		databaseId: DATABASE,
+		outPath: out,
+		accessToken: TOKEN,
+		endpoint: ENDPOINT,
+		fetchImpl: mock.fetchImpl,
+		now: () => FIXED_NOW
+	};
+
+	await assert.rejects(exportSnapshot({ ...base, rehearsal: true }), {
+		code: 'read-time-required'
+	});
+	await assert.rejects(
+		exportSnapshot({
+			...base,
+			rehearsal: true,
+			readTime: REHEARSAL_READ_TIME,
+			confirmation: EXPORT_CONFIRMATION
+		}),
+		{ code: 'rehearsal-confirmation-conflict' }
+	);
+	await assert.rejects(exportSnapshot({ ...base, readTime: REHEARSAL_READ_TIME }), {
+		code: 'read-time-not-allowed'
+	});
+	await assert.rejects(
+		exportSnapshot({ ...base, rehearsal: true, readTime: '2026-11-15T22:00:00Z' }),
+		{ code: 'read-time-expired' }
+	);
+	await assert.rejects(
+		exportSnapshot({ ...base, rehearsal: true, readTime: '2026-11-16T01:00:00Z' }),
+		{ code: 'read-time-future' }
+	);
+	assert.equal(mock.calls.length, 0, 'invalid modes must fail before any network request');
+	await assert.rejects(stat(out), { code: 'ENOENT' });
+});
+
+test('rehearsal keeps readTime on retries and does not leak secrets', async () => {
+	const directory = await mkdtemp(join(tmpdir(), 'examshield-export-'));
+	const out = join(directory, 'snapshot.json');
+	const token = 'ya29.REHEARSAL_CANARY_TOKEN_DO_NOT_LEAK_999';
+	const tokenPath = await writeTokenFile(directory, token);
+	let attempts = 0;
+	const mock = createMockFirestore({
+		onRequest: ({ path }) => {
+			if (path === `${ROOT}:listCollectionIds`) {
+				attempts += 1;
+				if (attempts < 2) {
+					return { status: 503, body: `retry token=${token}` };
+				}
+			}
+			return null;
+		}
+	});
+
+	const captured = await captureConsole(() =>
+		main(
+			[
+				'--project',
+				PROJECT,
+				'--database',
+				DATABASE,
+				'--access-token-file',
+				tokenPath,
+				'--rehearsal',
+				'--read-time',
+				REHEARSAL_READ_TIME,
+				'--json',
+				'--out',
+				out
+			],
+			{ fetchImpl: mock.fetchImpl, now: () => FIXED_NOW }
+		)
+	);
+
+	assert.equal(captured.code, 0, captured.stderr);
+	assert.equal(attempts, 2);
+	const rootCalls = mock.calls.filter((call) => call.path === `${ROOT}:listCollectionIds`);
+	const documentCalls = mock.calls.filter((call) => call.method === 'GET');
+	assert.equal(rootCalls.length, 2);
+	assert.equal(documentCalls.length, 5);
+	assert.ok(rootCalls.every((call) => call.body.readTime === REHEARSAL_READ_TIME));
+	assert.ok(documentCalls.every((call) => call.query.readTime === REHEARSAL_READ_TIME));
+	const report = JSON.parse(captured.stdout);
+	assert.equal(report.snapshotMode, 'rehearsal-point-in-time');
+	assert.equal(report.readTime, REHEARSAL_READ_TIME);
+	for (const canary of [token, 'retry token=', 'REHEARSAL_CANARY']) {
+		assert.equal(captured.stdout.includes(canary), false);
+		assert.equal(captured.stderr.includes(canary), false);
+	}
+	const text = await readFile(out, 'utf8');
+	assert.equal(text.includes(token), false);
+});
+
+test('CLI rejects rehearsal without readTime or with a freeze confirmation', async () => {
+	const directory = await mkdtemp(join(tmpdir(), 'examshield-export-'));
+	const tokenPath = await writeTokenFile(directory);
+	const base = [
+		'--project',
+		PROJECT,
+		'--database',
+		DATABASE,
+		'--access-token-file',
+		tokenPath,
+		'--out',
+		join(directory, 'snapshot.json')
+	];
+
+	const missing = await captureConsole(() => main([...base, '--rehearsal']));
+	assert.equal(missing.code, 2);
+	assert.match(missing.stderr, /requires --read-time/);
+
+	const conflict = await captureConsole(() =>
+		main([
+			...base,
+			'--rehearsal',
+			'--read-time',
+			REHEARSAL_READ_TIME,
+			'--confirm-freeze',
+			EXPORT_CONFIRMATION
+		])
+	);
+	assert.equal(conflict.code, 2);
+	assert.match(conflict.stderr, /must not be combined/);
+
+	const parsed = parseExportArgs(['--rehearsal', '--read-time', REHEARSAL_READ_TIME]);
+	assert.equal(parsed.rehearsal, true);
+	assert.equal(parsed.readTime, REHEARSAL_READ_TIME);
 });

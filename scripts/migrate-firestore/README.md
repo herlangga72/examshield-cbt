@@ -18,6 +18,15 @@ node scripts/migrate-firestore/export.mjs \
   --confirm-freeze WRITES_FROZEN \
   --out ./snapshot.json
 
+# Point-in-time read-only rehearsal (no write freeze; explicit readTime).
+node scripts/migrate-firestore/export.mjs \
+  --project <project-id> \
+  --database <database-id> \
+  --access-token-file /path/to/export-token \
+  --rehearsal \
+  --read-time 2026-11-16T05:00:00.000000Z \
+  --out ./rehearsal-snapshot.json
+
 # Dry run (default; no database writes).
 node scripts/migrate-firestore/migrate.mjs --input ./snapshot.json
 
@@ -47,8 +56,12 @@ Key safety properties:
   confirmation, and removes only the file it created on failure.
 - the exporter pages only documented collections, aborts on unknown root
   collections or any subcollection, preserves REST typed values, requires an
-  explicit write-freeze attestation, and writes a new owner-only file
-  atomically.
+  explicit write-freeze attestation for cutover mode, and writes a new
+  owner-only file atomically.
+- rehearsal mode requires an explicit microsecond-precision `--read-time`, sends
+  that exact value to every listing and subcollection audit request, rejects
+  missing/future/expired timestamps, and records `writeFreezeConfirmed: false`
+  so a rehearsal snapshot can never be mistaken for a cutover snapshot.
 
 Remote apply is intentionally not implemented. It requires separate explicit
 authorization and a reviewed cutover plan.
