@@ -4,10 +4,8 @@
 //! local libSQL file database. They never read `.env`, connect to Turso, or
 //! touch a deployed service.
 //!
-//! `backend/src/lib.rs` is owned by another task, so this integration test
-//! wires the production modules with `#[path]` instead of modifying it. The
-//! coordinator can add `pub mod accounts;` to `lib.rs` without changing these
-//! tests.
+//! The production modules are imported from the public `examshield_backend`
+//! crate, so these tests run against exactly the code the service ships.
 //!
 //! Coverage:
 //! - normalized, unique usernames;
@@ -20,14 +18,7 @@
 #![cfg(feature = "test-local")]
 #![allow(dead_code, unused_imports)]
 
-#[path = "../src/accounts/mod.rs"]
-mod accounts;
-#[path = "../src/auth/mod.rs"]
-mod auth;
-#[path = "../src/config.rs"]
-mod config;
-#[path = "../src/storage/mod.rs"]
-mod storage;
+use examshield_backend::{accounts, auth, config, storage};
 
 use accounts::{AccountError, AccountPatch, AccountRepository, NewAccount};
 use auth::{AccountDirectory, AccountRecord, Role};

@@ -1,9 +1,8 @@
 //! Task D1: exam repository behavior against the committed SQL schema.
 //!
-//! The repository module is included with `#[path]` because `exams/mod.rs` is
-//! owned by the integration task; this keeps the test scoped to D1 and avoids
-//! changing module wiring. Only an isolated local libSQL database is used. The
-//! tests never read `.env`, connect to Turso, or touch a deployed service.
+//! The repository is imported from the public `examshield_backend` crate and
+//! only an isolated local libSQL database is used. The tests never read
+//! `.env`, connect to Turso, or touch a deployed service.
 //!
 //! Covered behavior:
 //! * create/list/find/delete in stored insertion order,
@@ -17,28 +16,13 @@
 
 #![cfg(feature = "test-local")]
 
-// The repository source uses `crate::storage` and `crate::exams::time`, so the
-// integration-test crate supplies matching shims before including the source.
-mod storage {
-    pub use examshield_backend::storage::*;
-}
+use examshield_backend::{exams, storage};
 
-mod exams {
-    pub mod time {
-        pub use examshield_backend::exams::time::*;
-    }
-}
-
-#[path = "../src/exams/repository.rs"]
-mod repository;
-
-use examshield_backend::storage::{
-    migrate::run_embedded_migrations, SqlValue, StorageError, Store,
-};
-use repository::{
+use exams::repository::{
     new_exam_id, pin_length, resolve_form_url, Exam, ExamRepository, ExamRepositoryError,
     ExamValidationError, NewExam, PublicExam, TeacherExam,
 };
+use storage::{migrate::run_embedded_migrations, SqlValue, StorageError, Store};
 use tempfile::TempDir;
 
 struct Fixture {

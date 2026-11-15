@@ -4,10 +4,8 @@
 //! against an isolated local libSQL database. They never read `.env`, contact
 //! Turso, or touch a deployed service.
 //!
-//! `backend/src/lib.rs` and `backend/src/auth/mod.rs` are owned by the
-//! coordinator, so the production modules are wired with `#[path]` exactly like
-//! the existing `tests/accounts.rs` suite. Adding
-//! `pub mod handlers;` to `backend/src/auth/mod.rs` requires no test changes.
+//! The production modules are imported from the public `examshield_backend`
+//! crate, so these tests run against exactly the code the service ships.
 //!
 //! Coverage:
 //! - success status/JSON/cookie attributes for teacher login;
@@ -22,19 +20,9 @@
 #![cfg(feature = "test-local")]
 #![allow(dead_code, unused_imports)]
 
-#[path = "../src/accounts/mod.rs"]
-mod accounts;
-#[path = "../src/auth/mod.rs"]
-mod auth;
-#[path = "../src/config.rs"]
-mod config;
-#[path = "../src/error.rs"]
-mod error;
-#[path = "../src/storage/mod.rs"]
-mod storage;
+use examshield_backend::{accounts, auth, config, error, storage};
 
-#[path = "../src/auth/handlers.rs"]
-mod handlers;
+use auth::handlers;
 
 use std::{net::SocketAddr, sync::Arc};
 

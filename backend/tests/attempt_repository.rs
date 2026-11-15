@@ -3,10 +3,8 @@
 //! Every test uses an isolated local libSQL file database. Nothing reads
 //! `.env`, connects to Turso, or touches a deployed service.
 //!
-//! `backend/src/lib.rs` and `attempts/mod.rs` are owned by other tasks, so this
-//! suite wires the production modules with `#[path]`. Once the coordinator adds
-//! `pub mod repository;` to `attempts/mod.rs`, the same tests can import
-//! `examshield_backend::attempts::repository` without changing the assertions.
+//! The production modules are imported from the public `examshield_backend`
+//! crate, so these tests run against exactly the code the service ships.
 //!
 //! Coverage:
 //! - two independent connections racing starts: exactly one live attempt;
@@ -20,16 +18,10 @@
 #![cfg(feature = "test-local")]
 #![allow(dead_code, unused_imports)]
 
-#[path = "../src/config.rs"]
-mod config;
-#[path = "../src/attempts/lifecycle.rs"]
-mod lifecycle;
-#[path = "../src/attempts/model.rs"]
-mod model;
-#[path = "../src/attempts/repository.rs"]
-mod repository;
-#[path = "../src/storage/mod.rs"]
-mod storage;
+use examshield_backend::{
+    attempts::{lifecycle, model, repository},
+    storage,
+};
 
 use std::path::{Path, PathBuf};
 

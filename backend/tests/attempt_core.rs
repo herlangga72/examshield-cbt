@@ -1,8 +1,8 @@
 // Contract tests for the pure attempt domain core (Task D2/D3).
 //
-// The domain modules are included directly with #[path] so this suite can run
-// without changing lib.rs or Cargo.toml. All times are explicit Unix
-// milliseconds; nothing here reads the clock, a database, or HTTP.
+// The domain modules are imported from the public `examshield_backend` crate.
+// All times are explicit Unix milliseconds; nothing here reads the clock, a
+// database, or HTTP.
 //
 // Covered: effective status/deadline rounding, start/resume device ownership,
 // expired-attempt handling, heartbeat expiry, extension revival, violation
@@ -12,11 +12,7 @@
 // transaction atomicity and retries, HTTP handlers/JSON envelopes, rate limits,
 // UUID and unlock-code randomness, and UTC ISO timestamp serialization.
 
-#[path = "../src/attempts/model.rs"]
-mod model;
-
-#[path = "../src/attempts/lifecycle.rs"]
-mod lifecycle;
+use examshield_backend::attempts::{lifecycle, model};
 
 use lifecycle::{
     client_attempt, end_attempt, extend_attempt, force_end_attempt, heartbeat_attempt,
