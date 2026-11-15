@@ -25,6 +25,7 @@
 pub mod cookie;
 pub mod csrf;
 pub mod guards;
+pub mod handlers;
 pub mod password;
 pub mod rate_limit;
 pub mod session;
