@@ -90,14 +90,17 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tower_http::set_header::SetResponseHeaderLayer;
 
-use crate::attempts::lifecycle::{AttemptError, StartRequest};
+use crate::attempts::lifecycle::{AttemptError, AttemptEvent, StartRequest};
 use crate::attempts::model::{
     rotate_unlock_code, trim_truncate, ClientAttempt, ClientStatus, ExamSnapshot,
 };
 use crate::attempts::repository::{AttemptRepository, AttemptRepositoryError};
 use crate::auth::rate_limit::{rate_key, RateLimitDecision, RateLimiter};
 use crate::exams::repository::{resolve_form_url, ExamRepository, PublicExam};
-use crate::storage::Store;
+use crate::{
+    storage::Store,
+    webhook::{dispatch_events, EventWebhookDispatcher},
+};
 
 /// Legacy fallback used when no exit PIN is configured.
 pub const DEFAULT_EXIT_PIN: &str = "Guru123";
@@ -234,6 +237,7 @@ pub struct StudentState {
     rate_limiter: Arc<RateLimiter>,
     exit_pin: Option<String>,
     global_form_url: Option<String>,
+    webhook: Option<Arc<dyn EventWebhookDispatcher>>,
 }
 
 impl StudentState {
@@ -249,6 +253,7 @@ impl StudentState {
             rate_limiter: Arc::new(RateLimiter::new()),
             exit_pin: None,
             global_form_url: None,
+            webhook: None,
         }
     }
 
@@ -278,6 +283,29 @@ impl StudentState {
     /// value. This keeps environment access out of this module.
     pub fn with_global_form_url(mut self, url: impl Into<String>) -> Self {
         self.global_form_url = Some(url.into());
+        self
+    }
+
+    /// Injects the best-effort webhook dispatcher.
+    ///
+    /// Handlers enqueue committed audit events after the repository transaction
+    /// succeeds and before writing the response, so delivery cannot change the
+    /// request outcome.
+    pub fn with_webhook_dispatcher<D>(mut self, dispatcher: Arc<D>) -> Self
+    where
+        D: EventWebhookDispatcher + 'static,
+    {
+        self.webhook = Some(dispatcher);
+        self
+    }
+
+    /// Injects an optional dispatcher, for router wiring that may disable
+    /// delivery when the TLS client cannot be constructed.
+    pub fn with_optional_webhook_dispatcher<D>(mut self, dispatcher: Option<Arc<D>>) -> Self
+    where
+        D: EventWebhookDispatcher + 'static,
+    {
+        self.webhook = dispatcher.map(|dispatcher| dispatcher as Arc<dyn EventWebhookDispatcher>);
         self
     }
 
@@ -376,8 +404,9 @@ async fn unlock(
 
     let started = match started {
         Ok(started) => started,
-        Err(error) => return repository_problem(error, false),
+        Err(error) => return repository_problem(error, false, state.webhook.as_ref()),
     };
+    dispatch_webhook(&state, &started.events);
 
     // Legacy order: the attempt is created before the form URL is resolved, so
     // an unconfigured URL still started the session.
@@ -433,6 +462,7 @@ async fn heartbeat(
 
     match result {
         Ok(result) => {
+            dispatch_webhook(&state, &result.events);
             let status = ClientStatus::from_attempt(&result.attempt, now);
             let mut response = Json(json!({
                 "ok": true,
@@ -445,7 +475,7 @@ async fn heartbeat(
             }
             response
         }
-        Err(error) => repository_problem(error, false),
+        Err(error) => repository_problem(error, false, state.webhook.as_ref()),
     }
 }
 
@@ -473,8 +503,9 @@ async fn resume(
     let now = state.now();
     let resumed = match state.attempts.resume(&attempt_id, &client_id, now).await {
         Ok(resumed) => resumed,
-        Err(error) => return repository_problem(error, false),
+        Err(error) => return repository_problem(error, false, state.webhook.as_ref()),
     };
+    dispatch_webhook(&state, &resumed.events);
 
     let exams = ExamRepository::new(&state.store);
     let exam = match exams.find(&resumed.attempt.exam_id).await {
@@ -548,8 +579,11 @@ async fn exit(
         .end(&attempt_id, Some(&client_id), Some(&reason), now)
         .await
     {
-        Ok(_) => Json(json!({ "ok": true })).into_response(),
-        Err(error) => repository_problem(error, false),
+        Ok(result) => {
+            dispatch_webhook(&state, &result.events);
+            Json(json!({ "ok": true })).into_response()
+        }
+        Err(error) => repository_problem(error, false, state.webhook.as_ref()),
     }
 }
 
@@ -582,16 +616,19 @@ async fn violations(
         .record_violation(&attempt_id, &client_id, reason, now)
         .await
     {
-        Ok(result) => Json(json!({
-            "ok": true,
-            "violations": result.violations,
-            "strikes": result.strikes,
-            "shouldLock": result.should_lock,
-        }))
-        .into_response(),
+        Ok(result) => {
+            dispatch_webhook(&state, &result.events);
+            Json(json!({
+                "ok": true,
+                "violations": result.violations,
+                "strikes": result.strikes,
+                "shouldLock": result.should_lock,
+            }))
+            .into_response()
+        }
         Err(error) => {
             let expired = matches!(&error, AttemptRepositoryError::Domain(domain) if domain.code == "expired");
-            repository_problem(error, expired)
+            repository_problem(error, expired, state.webhook.as_ref())
         }
     }
 }
@@ -642,11 +679,12 @@ async fn unlock_attempt(
         .await
     {
         Ok(result) => {
+            dispatch_webhook(&state, &result.events);
             state.rate_limiter.reset(&key);
             let attempt = ClientAttempt::from_attempt(&result.attempt, now);
             Json(json!({ "ok": true, "attempt": attempt })).into_response()
         }
-        Err(error) => repository_problem(error, false),
+        Err(error) => repository_problem(error, false, state.webhook.as_ref()),
     }
 }
 
@@ -664,6 +702,10 @@ fn client_address(connect: Result<ConnectInfo<SocketAddr>, ExtensionRejection>) 
 fn check_rate(state: &StudentState, key: &str, limit: u32, window: Duration) -> Option<Response> {
     let decision = state.rate_limiter.consume(key, limit, window);
     (!decision.allowed).then(|| rate_limited(decision))
+}
+
+fn dispatch_webhook(state: &StudentState, events: &[AttemptEvent]) {
+    let _ = dispatch_events(state.webhook.as_ref(), events);
 }
 
 fn rate_limited(decision: RateLimitDecision) -> Response {
@@ -703,9 +745,19 @@ fn problem(status: StatusCode, message: &'static str, code: Option<&'static str>
         .into_response()
 }
 
-fn repository_problem(error: AttemptRepositoryError, expired: bool) -> Response {
+fn repository_problem(
+    error: AttemptRepositoryError,
+    expired: bool,
+    webhook: Option<&Arc<dyn EventWebhookDispatcher>>,
+) -> Response {
     match error {
-        AttemptRepositoryError::Domain(domain) => domain_problem(domain, expired),
+        AttemptRepositoryError::Domain(domain) => {
+            // A domain error may carry a mutation and audit events that the
+            // repository committed before returning. Enqueue them exactly once;
+            // ordinary validation failures have no events.
+            let _ = dispatch_events(webhook, &domain.events);
+            domain_problem(domain, expired)
+        }
         other => internal(other),
     }
 }

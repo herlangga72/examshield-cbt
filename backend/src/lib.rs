@@ -18,6 +18,7 @@ pub mod rate_limit;
 pub mod router;
 pub mod settings;
 pub mod storage;
+pub mod webhook;
 
 pub use config::Config;
 pub use error::ApiError;

@@ -366,6 +366,49 @@ pub trait WebhookTransport: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = DeliveryOutcome> + Send + 'a>>;
 }
 
+/// Object-safe handle used by request handlers to enqueue committed audit
+/// events without depending on the concrete settings or transport types.
+///
+/// Implementations must be non-blocking: handlers call this after a transaction
+/// has committed and before writing the response.
+pub trait EventWebhookDispatcher: Send + Sync {
+    /// Enqueues one committed event for best-effort delivery.
+    ///
+    /// Returns `true` when a task was spawned and `false` when no Tokio runtime
+    /// is available. Delivery failure is never returned to the caller.
+    fn spawn_event(self: Arc<Self>, event: AttemptEvent) -> bool;
+}
+
+impl<S, T> EventWebhookDispatcher for WebhookDispatcher<S, T>
+where
+    S: WebhookSettings + 'static,
+    T: WebhookTransport + 'static,
+{
+    fn spawn_event(self: Arc<Self>, event: AttemptEvent) -> bool {
+        let payload = WebhookPayload::from_event(&event);
+        self.spawn_after_persist(payload).is_some()
+    }
+}
+
+/// Enqueues every committed event exactly once.
+///
+/// Callers pass the `events` from a successful repository result or from a
+/// persisted [`crate::attempts::lifecycle::AttemptError`]. The repository has
+/// already committed those rows, so this is the only dispatch point and no
+/// second attempt is made.
+pub fn dispatch_events(
+    dispatcher: Option<&Arc<dyn EventWebhookDispatcher>>,
+    events: &[AttemptEvent],
+) -> usize {
+    let Some(dispatcher) = dispatcher else {
+        return 0;
+    };
+    events
+        .iter()
+        .filter(|event| Arc::clone(dispatcher).spawn_event((*event).clone()))
+        .count()
+}
+
 /// HTTPS transport using rustls and the operating-system trust roots.
 pub struct HttpWebhookTransport<C> {
     client: Client<C, Body>,

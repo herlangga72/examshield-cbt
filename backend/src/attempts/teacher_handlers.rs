@@ -92,6 +92,7 @@ use crate::{
     },
     exams::time::format_utc_iso,
     storage::Store,
+    webhook::{dispatch_events, EventWebhookDispatcher},
 };
 
 /// Sanitized failure from the injected authorization backend.
@@ -245,6 +246,7 @@ pub struct TeacherApi<A> {
     csrf: CsrfPolicy,
     clock: Arc<dyn Clock>,
     codes: Arc<dyn UnlockCodeSource>,
+    webhook: Option<Arc<dyn EventWebhookDispatcher>>,
 }
 
 impl<A> Clone for TeacherApi<A> {
@@ -255,6 +257,7 @@ impl<A> Clone for TeacherApi<A> {
             csrf: self.csrf.clone(),
             clock: Arc::clone(&self.clock),
             codes: Arc::clone(&self.codes),
+            webhook: self.webhook.as_ref().map(Arc::clone),
         }
     }
 }
@@ -269,6 +272,7 @@ impl<A: TeacherAuth> TeacherApi<A> {
             csrf,
             clock: Arc::new(SystemClock),
             codes: Arc::new(SecureUnlockCodes),
+            webhook: None,
         }
     }
 
@@ -279,6 +283,28 @@ impl<A: TeacherAuth> TeacherApi<A> {
 
     pub fn with_unlock_codes(mut self, codes: Arc<dyn UnlockCodeSource>) -> Self {
         self.codes = codes;
+        self
+    }
+
+    /// Injects the best-effort webhook dispatcher.
+    ///
+    /// Committed audit events are enqueued before the response is written.
+    /// Delivery is never awaited and cannot change the request outcome.
+    pub fn with_webhook_dispatcher<D>(mut self, dispatcher: Arc<D>) -> Self
+    where
+        D: EventWebhookDispatcher + 'static,
+    {
+        self.webhook = Some(dispatcher);
+        self
+    }
+
+    /// Injects an optional dispatcher, for router wiring that may disable
+    /// delivery when the TLS client cannot be constructed.
+    pub fn with_optional_webhook_dispatcher<D>(mut self, dispatcher: Option<Arc<D>>) -> Self
+    where
+        D: EventWebhookDispatcher + 'static,
+    {
+        self.webhook = dispatcher.map(|dispatcher| dispatcher as Arc<dyn EventWebhookDispatcher>);
         self
     }
 
@@ -349,10 +375,11 @@ async fn extend<A: TeacherAuth>(
     let repository = AttemptRepository::new(api.store.clone());
     match repository.extend(&id, minutes, &reason, api.now()).await {
         Ok(result) => {
+            dispatch_webhook(&api, &result.events);
             let body = TeacherAttemptBody::from_attempt(&result.attempt, api.now());
             json_response(StatusCode::OK, json!({ "ok": true, "attempt": body }))
         }
-        Err(error) => repository_failure(error),
+        Err(error) => repository_failure(error, api.webhook.as_ref()),
     }
 }
 
@@ -368,10 +395,11 @@ async fn force_end<A: TeacherAuth>(
     let repository = AttemptRepository::new(api.store.clone());
     match repository.force_end(&id, api.now()).await {
         Ok(result) => {
+            dispatch_webhook(&api, &result.events);
             let body = TeacherAttemptBody::from_attempt(&result.attempt, api.now());
             json_response(StatusCode::OK, json!({ "ok": true, "attempt": body }))
         }
-        Err(error) => repository_failure(error),
+        Err(error) => repository_failure(error, api.webhook.as_ref()),
     }
 }
 
@@ -390,7 +418,7 @@ async fn teacher_unlock<A: TeacherAuth>(
     // serialized transaction.
     let previous = match repository.get(&id).await {
         Ok(attempt) => attempt,
-        Err(error) => return repository_failure(error),
+        Err(error) => return repository_failure(error, api.webhook.as_ref()),
     };
     let code = api.rotated_code(
         previous
@@ -400,10 +428,11 @@ async fn teacher_unlock<A: TeacherAuth>(
 
     match repository.teacher_unlock(&id, &code, api.now()).await {
         Ok(result) => {
+            dispatch_webhook(&api, &result.events);
             let body = TeacherAttemptBody::from_attempt(&result.attempt, api.now());
             json_response(StatusCode::OK, json!({ "ok": true, "attempt": body }))
         }
-        Err(error) => repository_failure(error),
+        Err(error) => repository_failure(error, api.webhook.as_ref()),
     }
 }
 
@@ -419,7 +448,7 @@ async fn unlock_code<A: TeacherAuth>(
     let repository = AttemptRepository::new(api.store.clone());
     let previous = match repository.get(&id).await {
         Ok(attempt) => attempt,
-        Err(error) => return repository_failure(error),
+        Err(error) => return repository_failure(error, api.webhook.as_ref()),
     };
     let code = api.rotated_code(
         previous
@@ -429,10 +458,11 @@ async fn unlock_code<A: TeacherAuth>(
 
     match repository.refresh_unlock_code(&id, &code, api.now()).await {
         Ok(result) => {
+            dispatch_webhook(&api, &result.events);
             let body = TeacherAttemptBody::from_attempt(&result.attempt, api.now());
             json_response(StatusCode::OK, json!({ "ok": true, "attempt": body }))
         }
-        Err(error) => repository_failure(error),
+        Err(error) => repository_failure(error, api.webhook.as_ref()),
     }
 }
 
@@ -611,14 +641,26 @@ impl IntoResponse for TeacherApiError {
     }
 }
 
-fn repository_failure(error: AttemptRepositoryError) -> Response {
+fn repository_failure(
+    error: AttemptRepositoryError,
+    webhook: Option<&Arc<dyn EventWebhookDispatcher>>,
+) -> Response {
     match error {
-        AttemptRepositoryError::Domain(domain) => domain_failure(domain).into_response(),
+        AttemptRepositoryError::Domain(domain) => {
+            // A domain error may represent a committed transition plus its
+            // audit rows. Enqueue exactly once before mapping the error.
+            let _ = dispatch_events(webhook, &domain.events);
+            domain_failure(domain).into_response()
+        }
         other => {
             error!(error = %other, "teacher attempt repository operation failed");
             TeacherApiError::internal().into_response()
         }
     }
+}
+
+fn dispatch_webhook<A>(api: &TeacherApi<A>, events: &[crate::attempts::lifecycle::AttemptEvent]) {
+    let _ = dispatch_events(api.webhook.as_ref(), events);
 }
 
 fn domain_failure(error: AttemptError) -> TeacherApiError {
