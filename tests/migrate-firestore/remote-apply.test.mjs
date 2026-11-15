@@ -14,6 +14,7 @@ import { TARGET_MIGRATIONS } from '../../scripts/migrate-firestore/lib/constants
 import { transformSnapshot } from '../../scripts/migrate-firestore/lib/transform.mjs';
 import {
 	REMOTE_APPLY_CONFIRMATION,
+	canonicalizeSql,
 	parseRemoteApplyArgs,
 	readTokenFile,
 	resolveRemoteTarget,
@@ -46,7 +47,9 @@ const PII = [
  * @param {{
  *   setup?: (database: DatabaseSync) => void | Promise<void>,
  *   failOnInsert?: {table: string, ordinal: number},
- *   destroyAfterCommit?: boolean
+ *   destroyAfterCommit?: boolean,
+ *   hostedSchema?: boolean,
+ *   mutateSchemaSql?: (row: {type: string, name: string, tbl_name: string, sql: string}) => string
  * }} [options]
  */
 async function startMockHrana(options = {}) {
@@ -166,6 +169,51 @@ async function startMockHrana(options = {}) {
 					continue;
 				}
 
+				if (
+					options.hostedSchema &&
+					/^SELECT type, name, tbl_name, sql FROM sqlite_master/.test(sql)
+				) {
+					const rows = database.prepare(sql).all();
+					const columns = [
+						{ name: 'type', decltype: 'text' },
+						{ name: 'name', decltype: 'text' },
+						{ name: 'tbl_name', decltype: 'text' },
+						{ name: 'sql', decltype: 'text' }
+					];
+					const rewritten = rows.map((row) => {
+						let value = row.sql;
+						if (options.mutateSchemaSql && value !== null) {
+							value = options.mutateSchemaSql({ ...row, sql: value });
+						}
+						return {
+							type: row.type,
+							name: row.name,
+							tbl_name: row.tbl_name,
+							sql: value === null ? null : hostedNormalizeSql(value)
+						};
+					});
+					results.push(rowResult(columns, rewritten));
+					continue;
+				}
+
+				if (options.hostedSchema && /^PRAGMA table_info\b/.test(sql)) {
+					const statement = database.prepare(sql);
+					const rows = statement.all();
+					const columns = (statement.columns?.() ?? []).map((column) => ({
+						name: column.name,
+						decltype: column.type ?? null
+					}));
+					const rewritten = rows.map((row) => ({
+						...row,
+						dflt_value:
+							row.dflt_value === null || row.dflt_value === undefined
+								? row.dflt_value
+								: hostedNormalizeSql(row.dflt_value)
+					}));
+					results.push(rowResult(columns, rewritten));
+					continue;
+				}
+
 				const statement = database.prepare(sql);
 				if (item.stmt?.want_rows) {
 					const rows = statement.all(...args);
@@ -236,6 +284,145 @@ function okExecute(rows, changes = 0) {
 			}
 		}
 	};
+}
+
+/**
+ * @param {{name: string, decltype: string | null}[]} columns
+ * @param {Record<string, unknown>[]} rows
+ */
+function rowResult(columns, rows) {
+	return {
+		type: 'ok',
+		response: {
+			type: 'execute',
+			result: {
+				cols: columns,
+				rows: rows.map((row) => columns.map((column) => encodeValue(row[column.name]))),
+				affected_row_count: 0,
+				last_insert_rowid: null
+			}
+		}
+	};
+}
+
+/**
+ * Simulate the hosted schema rewriter reported by the coordinator: comments are
+ * stripped, bare words are lowercased, whitespace is collapsed, and spaces
+ * around parentheses/commas are removed. String literals keep their exact
+ * content. This helper intentionally does not call the production
+ * canonicalizer.
+ * @param {string} sql
+ */
+function hostedNormalizeSql(sql) {
+	/** @type {{kind: string, text: string}[]} */
+	const tokens = [];
+	let index = 0;
+	while (index < sql.length) {
+		const character = sql[index];
+		if (/\s/.test(character)) {
+			index += 1;
+			continue;
+		}
+		if (character === '-' && sql[index + 1] === '-') {
+			index += 2;
+			while (index < sql.length && sql[index] !== '\n' && sql[index] !== '\r') index += 1;
+			continue;
+		}
+		if (character === '/' && sql[index + 1] === '*') {
+			index += 2;
+			while (index < sql.length && !(sql[index] === '*' && sql[index + 1] === '/')) {
+				index += 1;
+			}
+			if (index < sql.length) index += 2;
+			continue;
+		}
+		if (character === "'") {
+			const parsed = readTestQuoted(sql, index, "'");
+			tokens.push({ kind: 'string', text: `'${parsed.value.replaceAll("'", "''")}'` });
+			index = parsed.end;
+			continue;
+		}
+		if (character === '"' || character === '`') {
+			const parsed = readTestQuoted(sql, index, character);
+			tokens.push({
+				kind: 'quoted',
+				text: `${character}${parsed.value.replaceAll(character, character + character)}${character}`
+			});
+			index = parsed.end;
+			continue;
+		}
+		if (character === '[') {
+			const close = sql.indexOf(']', index + 1);
+			const end = close === -1 ? sql.length : close;
+			tokens.push({ kind: 'quoted', text: `[${sql.slice(index + 1, end)}]` });
+			index = close === -1 ? sql.length : close + 1;
+			continue;
+		}
+		if (/[0-9]/.test(character) || (character === '.' && /[0-9]/.test(sql[index + 1]))) {
+			const match = /^(?:0[xX][0-9a-fA-F]+|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)/.exec(
+				sql.slice(index)
+			);
+			tokens.push({ kind: 'number', text: match[0].toLowerCase() });
+			index += match[0].length;
+			continue;
+		}
+		if (/[A-Za-z_]/.test(character)) {
+			let end = index + 1;
+			while (end < sql.length && /[A-Za-z0-9_$]/.test(sql[end])) end += 1;
+			tokens.push({ kind: 'word', text: sql.slice(index, end).toLowerCase() });
+			index = end;
+			continue;
+		}
+		const operator = readTestOperator(sql, index);
+		tokens.push({ kind: 'op', text: operator });
+		index += operator.length;
+	}
+
+	while (tokens.length > 0 && tokens[tokens.length - 1].kind === 'op' && tokens[tokens.length - 1].text === ';') {
+		tokens.pop();
+	}
+
+	let output = '';
+	for (let position = 0; position < tokens.length; position += 1) {
+		const token = tokens[position];
+		if (output === '') {
+			output = token.text;
+		} else if (token.kind === 'op' && [')', ',', ';'].includes(token.text)) {
+			output += token.text;
+		} else if (tokens[position - 1].kind === 'op' && tokens[position - 1].text === '(') {
+			output += token.text;
+		} else {
+			output += ` ${token.text}`;
+		}
+	}
+	return output;
+}
+
+/** @param {string} sql @param {number} start @param {string} quote */
+function readTestQuoted(sql, start, quote) {
+	let value = '';
+	let index = start + 1;
+	while (index < sql.length) {
+		if (sql[index] === quote) {
+			if (sql[index + 1] === quote) {
+				value += quote;
+				index += 2;
+				continue;
+			}
+			return { value, end: index + 1 };
+		}
+		value += sql[index];
+		index += 1;
+	}
+	return { value, end: sql.length };
+}
+
+/** @param {string} sql @param {number} index */
+function readTestOperator(sql, index) {
+	for (const operator of ['->>', '->', '||', '<<', '>>', '<=', '>=', '==', '!=', '<>']) {
+		if (sql.startsWith(operator, index)) return operator;
+	}
+	return sql[index];
 }
 
 /** @param {any} value */
@@ -564,6 +751,104 @@ test('unexpected, missing, or altered schema objects fail closed', async () => {
 			);
 		}
 	);
+});
+
+test('SQL canonicalization ignores comments and formatting but preserves semantics', () => {
+	const local = `-- leading comment
+CREATE TABLE t (
+    id TEXT PRIMARY KEY, -- inline comment
+    note TEXT DEFAULT 'a--b /* not a comment */',
+    "timestamp" TEXT
+);`;
+	const hosted = `create table t(id text primary key,note text default 'a--b /* not a comment */',timestamp text)`;
+
+	assert.equal(canonicalizeSql(local), canonicalizeSql(hosted));
+	assert.notEqual(
+		canonicalizeSql(local),
+		canonicalizeSql(local.replace("'a--b /* not a comment */'", "'a--c /* not a comment */'"))
+	);
+	assert.notEqual(
+		canonicalizeSql('CHECK (x IN (0, 1))'),
+		canonicalizeSql('CHECK (x IN (0, 2))')
+	);
+	assert.notEqual(canonicalizeSql('BEFORE UPDATE'), canonicalizeSql('AFTER UPDATE'));
+	assert.notEqual(
+		canonicalizeSql('CREATE TABLE t (id TEXT)'),
+		canonicalizeSql('CREATE TABLE u (id TEXT)')
+	);
+	assert.notEqual(
+		canonicalizeSql('id TEXT PRIMARY KEY NOT NULL'),
+		canonicalizeSql('id TEXT PRIMARY KEY')
+	);
+});
+
+test('hosted-normalized schema (comments stripped, case and punctuation changed) passes', async () => {
+	await withServer({ hostedSchema: true }, async (server) => {
+		const local = server.database
+			.prepare("SELECT sql FROM sqlite_master WHERE name = 'accounts'")
+			.get().sql;
+		assert.notEqual(hostedNormalizeSql(local), local, 'the fixture must exercise reformatting');
+
+		const snapshot = await readFixtureSnapshot();
+		const plan = planFor(snapshot);
+		const report = await runImport(server, plan, snapshot, {
+			apply: true,
+			confirmation: REMOTE_APPLY_CONFIRMATION
+		});
+		assert.equal(report.apply.committed, true);
+		assert.equal(report.idempotency.status, 'fresh');
+		assert.equal(count(server.database, 'accounts'), 3);
+	});
+});
+
+test('semantic schema changes fail closed despite hosted normalization', async () => {
+	const cases = [
+		{
+			name: 'accounts',
+			from: 'CHECK (active IN (0, 1))',
+			to: 'CHECK (active IN (0, 2))'
+		},
+		{
+			name: 'accounts',
+			from: 'NOT NULL CHECK (length(trim(id)) > 0)',
+			to: 'CHECK (length(trim(id)) > 0)'
+		},
+		{
+			name: 'logs_reject_update',
+			from: "'logs are append-only'",
+			to: "'logs are editable'"
+		},
+		{
+			name: 'attempts_reject_revision_edit',
+			from: 'BEFORE UPDATE OF revision',
+			to: 'AFTER UPDATE OF revision'
+		}
+	];
+
+	for (const mutation of cases) {
+		await withServer(
+			{
+				hostedSchema: true,
+				mutateSchemaSql(row) {
+					if (row.name !== mutation.name) return row.sql;
+					assert.ok(
+						row.sql.includes(mutation.from),
+						`mutation target must exist in ${mutation.name}`
+					);
+					return row.sql.replace(mutation.from, mutation.to);
+				}
+			},
+			async (server) => {
+				const snapshot = await readFixtureSnapshot();
+				await assert.rejects(
+					runImport(server, planFor(snapshot), snapshot),
+					(error) =>
+						error.code === 'remote-target-blocked' &&
+						error.details.issues.includes('target-schema-mismatch')
+				);
+			}
+		);
+	}
 });
 
 test('a migration ledger checksum mismatch is refused', async () => {

@@ -58,6 +58,26 @@ const IDENTIFIER_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const NON_PRODUCTION_HOST = /(^|[.-])(staging|stage|test|tests|dev|development|qa|preview|local)([.-]|$)/i;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
 
+/**
+ * SQLite reserved words. A quoted identifier that happens to be a keyword must
+ * remain distinguishable from the bare keyword token.
+ */
+const SQLITE_KEYWORDS = new Set(
+	`abort action add after all alter always analyze and as asc attach autoincrement
+	before begin between by cascade case cast check collate column commit conflict
+	constraint create cross current current_date current_time current_timestamp database
+	default deferrable deferred delete desc detach distinct do drop each else end escape
+	except exclude exclusive exists explain fail filter first following for foreign from
+	full generated glob group groups having if ignore immediate in index indexed initially
+	inner insert instead intersect into is isnull join key last left like limit match
+	materialized natural no not nothing notnull null nulls of offset on or order others
+	outer over partition plan pragma preceding primary query raise range recursive
+	references regexp reindex release rename replace restrict right rollback row rows
+	savepoint select set table temp temporary then ties to transaction trigger unbounded
+	union unique update using vacuum values view virtual when where window with without`
+		.split(/\s+/)
+);
+
 const USAGE = `ExamShield guarded remote Turso import (v${REMOTE_APPLY_VERSION})
 
 Usage:
@@ -384,7 +404,7 @@ function schemaObjects(database) {
 			type: String(row.type),
 			name,
 			tblName: String(row.tbl_name),
-			sql: normalizeSql(row.sql)
+			sql: canonicalizeSql(row.sql)
 		});
 	}
 	return objects;
@@ -432,16 +452,185 @@ function ledgerColumnShape() {
 }
 
 /** @param {unknown} value */
-function normalizeSql(value) {
-	return String(value ?? '')
-		.replace(/\s+/g, ' ')
-		.trim();
-}
-
-/** @param {unknown} value */
 function normalizeDefault(value) {
 	if (value === null || value === undefined) return null;
-	return String(value).replace(/\s+/g, ' ').trim();
+	return canonicalizeSql(value);
+}
+
+/**
+ * Canonicalize SQLite schema SQL into a token stream that is insensitive to
+ * comments, whitespace, identifier quoting, and keyword/identifier case, while
+ * preserving the semantic tokens themselves.
+ *
+ * String literals, blob literals, numeric literals, quoted non-simple
+ * identifiers, and operators are preserved. Comments are removed only when
+ * they are outside a quoted token. A trailing statement terminator is ignored.
+ *
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function canonicalizeSql(value) {
+	const sql = String(value ?? '');
+	const tokens = [];
+	let index = 0;
+
+	while (index < sql.length) {
+		const character = sql[index];
+
+		if (/\s/.test(character)) {
+			index += 1;
+			continue;
+		}
+
+		if (character === '-' && sql[index + 1] === '-') {
+			index += 2;
+			while (index < sql.length && sql[index] !== '\n' && sql[index] !== '\r') index += 1;
+			continue;
+		}
+
+		if (character === '/' && sql[index + 1] === '*') {
+			index += 2;
+			while (index < sql.length && !(sql[index] === '*' && sql[index + 1] === '/')) {
+				index += 1;
+			}
+			if (index < sql.length) index += 2;
+			continue;
+		}
+
+		if (character === "'") {
+			const parsed = readQuoted(sql, index, "'");
+			tokens.push(`str:${JSON.stringify(parsed.value)}`);
+			index = parsed.end;
+			continue;
+		}
+
+		if ((character === 'x' || character === 'X') && sql[index + 1] === "'") {
+			const parsed = readQuoted(sql, index + 1, "'");
+			tokens.push(`blob:${asciiLower(parsed.value)}`);
+			index = parsed.end;
+			continue;
+		}
+
+		if (character === '"') {
+			const parsed = readQuoted(sql, index, '"');
+			tokens.push(identifierToken(parsed.value));
+			index = parsed.end;
+			continue;
+		}
+
+		if (character === '`') {
+			const parsed = readQuoted(sql, index, '`');
+			tokens.push(identifierToken(parsed.value));
+			index = parsed.end;
+			continue;
+		}
+
+		if (character === '[') {
+			const close = sql.indexOf(']', index + 1);
+			const end = close === -1 ? sql.length : close;
+			tokens.push(identifierToken(sql.slice(index + 1, end)));
+			index = close === -1 ? sql.length : close + 1;
+			continue;
+		}
+
+		if (isDigit(character) || (character === '.' && isDigit(sql[index + 1]))) {
+			const match = /^(?:0[xX][0-9a-fA-F]+|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)/.exec(
+				sql.slice(index)
+			);
+			if (match) {
+				tokens.push(`num:${match[0].toLowerCase()}`);
+				index += match[0].length;
+				continue;
+			}
+		}
+
+		if (isWordStart(character)) {
+			let end = index + 1;
+			while (end < sql.length && isWordPart(sql[end])) end += 1;
+			tokens.push(`word:${asciiLower(sql.slice(index, end))}`);
+			index = end;
+			continue;
+		}
+
+		const operator = readOperator(sql, index);
+		tokens.push(`op:${operator}`);
+		index += operator.length;
+	}
+
+	while (tokens.length > 0 && tokens[tokens.length - 1] === 'op:;') {
+		tokens.pop();
+	}
+	return tokens.join('\u0001');
+}
+
+/**
+ * Read a single- or double-quote delimited token. SQLite escapes a quote by
+ * doubling it. Unterminated tokens consume the rest of the input and therefore
+ * compare unequal to a valid token stream.
+ * @param {string} sql
+ * @param {number} start index of the opening quote
+ * @param {string} quote
+ */
+function readQuoted(sql, start, quote) {
+	let value = '';
+	let index = start + 1;
+	while (index < sql.length) {
+		if (sql[index] === quote) {
+			if (sql[index + 1] === quote) {
+				value += quote;
+				index += 2;
+				continue;
+			}
+			return { value, end: index + 1 };
+		}
+		value += sql[index];
+		index += 1;
+	}
+	return { value, end: sql.length };
+}
+
+/** @param {string} value */
+function identifierToken(value) {
+	const lower = asciiLower(value);
+	if (/^[a-z_][a-z0-9_]*$/.test(lower) && !SQLITE_KEYWORDS.has(lower)) {
+		return `word:${lower}`;
+	}
+	return `qid:${JSON.stringify(lower)}`;
+}
+
+/** @param {string} sql @param {number} index */
+function readOperator(sql, index) {
+	for (const operator of ['->>', '->', '||', '<<', '>>', '<=', '>=', '==', '!=', '<>']) {
+		if (sql.startsWith(operator, index)) return operator;
+	}
+	return sql[index];
+}
+
+/** @param {string} value */
+function asciiLower(value) {
+	return value.replace(/[A-Z]/g, (character) =>
+		String.fromCharCode(character.charCodeAt(0) + 32)
+	);
+}
+
+/** @param {string} character */
+function isDigit(character) {
+	return character >= '0' && character <= '9';
+}
+
+/** @param {string} character */
+function isWordStart(character) {
+	return (
+		(character >= 'a' && character <= 'z') ||
+		(character >= 'A' && character <= 'Z') ||
+		character === '_' ||
+		character.codePointAt(0) > 0x7f
+	);
+}
+
+/** @param {string} character */
+function isWordPart(character) {
+	return isWordStart(character) || isDigit(character) || character === '$';
 }
 
 /** @param {string} value */
@@ -661,7 +850,7 @@ async function readSchema(client, baton) {
 			type: String(row.type),
 			name,
 			tblName: String(row.tbl_name),
-			sql: normalizeSql(row.sql)
+			sql: canonicalizeSql(row.sql)
 		});
 	}
 
