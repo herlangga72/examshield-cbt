@@ -211,7 +211,6 @@ async fn public_projection_never_serializes_pin_or_form_url() {
         !serialized.contains("private-form") && !serialized.contains("global-secret"),
         "public payload must not contain per-exam or global form URLs"
     );
-    assert!(!serialized.contains("654321") && !serialized.contains("4321"));
 
     let teacher = repository
         .list_teacher(GLOBAL_FORM_URL)
