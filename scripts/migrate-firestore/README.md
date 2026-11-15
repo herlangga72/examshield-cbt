@@ -10,6 +10,14 @@ Read the full contract:
 Quick start:
 
 ```sh
+# Authorized read-only export (explicit project/database + write freeze).
+node scripts/migrate-firestore/export.mjs \
+  --project <project-id> \
+  --database <database-id> \
+  --access-token-file /path/to/export-token \
+  --confirm-freeze WRITES_FROZEN \
+  --out ./snapshot.json
+
 # Dry run (default; no database writes).
 node scripts/migrate-firestore/migrate.mjs --input ./snapshot.json
 
@@ -37,6 +45,13 @@ Key safety properties:
   never be committed;
 - local apply refuses URLs, existing files, symlinks, `.env` paths, and missing
   confirmation, and removes only the file it created on failure.
+- the exporter pages only documented collections, aborts on unknown root
+  collections or any subcollection, preserves REST typed values, requires an
+  explicit write-freeze attestation, and writes a new owner-only file
+  atomically.
 
 Remote apply is intentionally not implemented. It requires separate explicit
 authorization and a reviewed cutover plan.
+
+Read the export contract:
+`docs/contracts/firestore-export.md`.

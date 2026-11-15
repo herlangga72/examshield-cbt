@@ -1,7 +1,7 @@
 # Firestore data migration contract (offline tooling)
 
 Date: 2026-11-16
-Status: offline transformation and validation implemented; production export, authorization, and cutover are **not** implemented or approved.
+Status: offline transformation, validation, and a read-only REST exporter are implemented; production export execution, authorization, and cutover are **not** approved.
 
 This contract describes `scripts/migrate-firestore/**` and
 `tests/migrate-firestore/**`. It supersedes the earlier empty-database-only
@@ -313,9 +313,10 @@ CLI exit behavior. It uses synthetic fixtures only.
 
 ## 10. Open blockers and follow-ups
 
-1. **Production export is not implemented.** A read-only JSON exporter and an
-   authorized export window are required. This change intentionally has no
-   production/staging access and no Firebase dependency.
+1. **Production export must be authorized and executed separately.** Use
+   `scripts/migrate-firestore/export.mjs` during an approved write-freeze
+   window; see `docs/contracts/firestore-export.md`. The exporter is read-only
+   but has not been run against production or staging.
 2. **Remote apply is not implemented.** Only a local SQLite rehearsal exists.
    Remote execution, authorization, and reconciliation need separate approval.
 3. **Non-standard password hashes are blocked.** Rehash/recovery is an external
