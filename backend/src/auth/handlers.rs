@@ -53,7 +53,7 @@ use serde_json::json;
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::{
-    accounts::AccountRepository,
+    accounts::{AccountRepository, PasswordUpgradeOutcome},
     auth::{
         cookie, csrf::CsrfPolicy, guards, password, session::SessionSigner, AccountRecord,
         AuthConfig, AuthError, SessionUser,
@@ -61,6 +61,17 @@ use crate::{
     error::ApiError,
     rate_limit::{RateLimitIdentity, RateLimitOutcome, RateLimitScope, SharedRateLimiter},
 };
+
+#[cfg(feature = "test-local")]
+use std::{future::Future, pin::Pin};
+
+/// Test-only seam that runs after credential verification and before the
+/// conditional password upgrade. Synthetic races use it to commit a reset or
+/// revocation at the exact point the compare-and-swap must observe. It is
+/// compiled only for local tests and never wired in production.
+#[cfg(feature = "test-local")]
+pub type BeforePasswordUpgradeHook =
+    Arc<dyn Fn(AccountRecord) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 /// Body expected by `POST /api/login`.
 #[derive(Debug, Deserialize)]
@@ -115,6 +126,8 @@ pub struct AuthState {
     cookie_secure: bool,
     shared_rate_limiter: Option<Arc<SharedRateLimiter>>,
     clock: Arc<dyn Clock>,
+    #[cfg(feature = "test-local")]
+    before_password_upgrade: Option<BeforePasswordUpgradeHook>,
 }
 
 impl fmt::Debug for AuthState {
@@ -150,6 +163,8 @@ impl AuthState {
             // a shared, database-backed limiter (see `WIRING.md`).
             shared_rate_limiter: None,
             clock: Arc::new(SystemClock),
+            #[cfg(feature = "test-local")]
+            before_password_upgrade: None,
         }
     }
 
@@ -181,6 +196,13 @@ impl AuthState {
     /// second Cloud Run instance would not observe.
     pub fn with_shared_rate_limiter(mut self, limiter: Arc<SharedRateLimiter>) -> Self {
         self.shared_rate_limiter = Some(limiter);
+        self
+    }
+
+    /// Installs a synthetic pre-upgrade hook. Local tests only.
+    #[cfg(feature = "test-local")]
+    pub fn with_before_password_upgrade_hook(mut self, hook: BeforePasswordUpgradeHook) -> Self {
+        self.before_password_upgrade = Some(hook);
         self
     }
 
@@ -232,8 +254,11 @@ fn layer_api_headers(router: Router) -> Router {
 /// `POST /api/login`
 ///
 /// Ordering follows the documented contract: IP bucket, JSON parse, per-user
-/// bucket, credential check, then token issuance. Malformed JSON is 400 and
-/// every credential failure is the same 401.
+/// bucket, credential check, conditional password-hash upgrade, then token
+/// issuance. A weaker stored hash is replaced only after the password verifies
+/// and only while the account is still active at the same `session_version`;
+/// a concurrent reset or revocation abandons the upgrade and the login.
+/// Malformed JSON is 400 and every credential failure is the same 401.
 ///
 /// A missing shared limiter and any storage failure both deny the request
 /// (503 for storage, 503 for unconfigured state) before credentials are
@@ -271,14 +296,55 @@ async fn login(
         return rate_limit_rejected(user_outcome);
     }
 
-    let account = match authenticate(&state.repository, &normalized, &request.password).await {
-        Ok(account) => account,
-        Err(()) => return ApiError::internal_message().into_response(),
-    };
+    let (account, password_upgrade) =
+        match authenticate(&state.repository, &normalized, &request.password).await {
+            Ok(Authentication::Verified {
+                account,
+                password_upgrade,
+            }) => (account, password_upgrade),
+            Ok(Authentication::Rejected) => return invalid_credentials(),
+            Err(()) => return ApiError::internal_message().into_response(),
+        };
 
-    let Some(account) = account else {
-        return invalid_credentials();
-    };
+    if let Some(new_password_hash) = password_upgrade {
+        // A synthetic hook may commit a reset or revocation here in local
+        // tests. Production has no hook.
+        #[cfg(feature = "test-local")]
+        if let Some(hook) = &state.before_password_upgrade {
+            hook(account.clone()).await;
+        }
+
+        // Compare-and-swap on the exact hash and security version that were
+        // verified. If another writer reset the password, revoked the account,
+        // disabled it, or replaced the hash first, nothing is written and no
+        // session is issued from the now-stale credential check.
+        match state
+            .repository
+            .upgrade_password_hash_if_current(
+                &account.id,
+                &account.password_hash,
+                account.session_version,
+                &new_password_hash,
+            )
+            .await
+        {
+            Ok(PasswordUpgradeOutcome::Applied) => {}
+            Ok(PasswordUpgradeOutcome::SecurityStateChanged) => {
+                tracing::warn!(
+                    "password upgrade abandoned because the account security state changed"
+                );
+                return invalid_credentials();
+            }
+            Err(_) => {
+                // The upgrade could not be confirmed against storage. Fail
+                // closed rather than issue a session from an unverified
+                // security state. The sanitized error carries no hash or
+                // password.
+                tracing::error!("password upgrade could not be confirmed; denying login");
+                return ApiError::internal_message().into_response();
+            }
+        }
+    }
 
     let token = match state.signer.sign(&account, state.clock.now_ms()) {
         Ok(token) => token,
@@ -361,25 +427,39 @@ async fn session(State(state): State<AuthState>, headers: HeaderMap) -> Response
 // Credential verification
 // ---------------------------------------------------------------------------
 
+/// Result of the async credential check.
+enum Authentication {
+    /// Password verified against the stored hash. `password_upgrade` is the
+    /// fresh policy hash that must be conditionally persisted before a session
+    /// is issued.
+    Verified {
+        account: AccountRecord,
+        password_upgrade: Option<String>,
+    },
+    /// Every credential failure (unknown, inactive, oversized input, wrong
+    /// password) after a dummy or real Argon2id verification.
+    Rejected,
+}
+
 /// Async equivalent of [`password::verify_login`] over the SQL repository.
 ///
-/// `Ok(None)` is returned for every credential failure (unknown, inactive,
-/// oversized input, wrong password) after a dummy Argon2id verification.
-/// `Err(())` marks a repository failure, which the handler turns into a
-/// sanitized 500.
+/// `Ok(Authentication::Rejected)` is returned for every credential failure
+/// (unknown, inactive, oversized input, wrong password) after a dummy Argon2id
+/// verification. `Err(())` marks a repository or hashing failure, which the
+/// handler turns into a sanitized 500.
 async fn authenticate(
     repository: &AccountRepository,
     normalized: &str,
     supplied_password: &str,
-) -> Result<Option<AccountRecord>, ()> {
+) -> Result<Authentication, ()> {
     // Bound attacker-controlled input before hashing or querying.
     if supplied_password.len() > password::MAX_LOGIN_PASSWORD_BYTES {
         password::dummy_verify("");
-        return Ok(None);
+        return Ok(Authentication::Rejected);
     }
     if normalized.is_empty() || normalized.len() > password::MAX_LOGIN_USERNAME_BYTES {
         password::dummy_verify(supplied_password);
-        return Ok(None);
+        return Ok(Authentication::Rejected);
     }
 
     let account = repository
@@ -389,14 +469,25 @@ async fn authenticate(
 
     let Some(account) = account.filter(|account| account.active) else {
         password::dummy_verify(supplied_password);
-        return Ok(None);
+        return Ok(Authentication::Rejected);
     };
 
-    if password::verify_password(&account.password_hash, supplied_password) {
-        Ok(Some(account))
-    } else {
-        Ok(None)
+    let verification =
+        password::verify_password_and_upgrade(&account.password_hash, supplied_password);
+    if !verification.verified {
+        return Ok(Authentication::Rejected);
     }
+
+    // A required rehash that could not be produced must not silently skip the
+    // upgrade; the caller cannot prove the new policy was applied.
+    if verification.rehash_required && verification.upgraded_hash.is_none() {
+        return Err(());
+    }
+
+    Ok(Authentication::Verified {
+        account,
+        password_upgrade: verification.upgraded_hash,
+    })
 }
 
 // ---------------------------------------------------------------------------

@@ -23,7 +23,7 @@
 pub mod handlers;
 pub mod repository;
 
-pub use repository::AccountRepository;
+pub use repository::{AccountRepository, PasswordUpgradeOutcome};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;

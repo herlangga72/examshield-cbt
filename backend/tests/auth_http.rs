@@ -42,10 +42,10 @@ use config::SecretString;
 use examshield_backend::rate_limit::{
     RateLimitHasher, RateLimitIdentity, RateLimitScope, SharedRateLimiter, SCHEMA_SQL,
 };
-use handlers::{router, AuthState, Clock};
+use handlers::{router, AuthState, BeforePasswordUpgradeHook, Clock};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
-use storage::{migrate::split_statements, run_embedded_migrations, Store};
+use storage::{migrate::split_statements, run_embedded_migrations, SqlValue, Store};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -172,6 +172,75 @@ async fn create_superadmin(fixture: &Fixture, username: &str) -> String {
         .await
         .expect("create superadmin")
         .id
+}
+
+/// Inserts a row whose stored hash predates the current policy. The admin
+/// repository always hashes with the current policy, so legacy rows are
+/// seeded with a direct parameterized insert.
+async fn insert_account_with_hash(
+    fixture: &Fixture,
+    id: &str,
+    username: &str,
+    password_hash: &str,
+    active: bool,
+    session_version: i64,
+) {
+    fixture
+        .store
+        .execute(
+            "INSERT INTO accounts (id, username, password_hash, role, active, session_version) \
+             VALUES (?1, ?2, ?3, 'teacher', ?4, ?5)",
+            &[
+                SqlValue::Text(id.to_owned()),
+                SqlValue::Text(username.to_owned()),
+                SqlValue::Text(password_hash.to_owned()),
+                SqlValue::Integer(i64::from(active)),
+                SqlValue::Integer(session_version),
+            ],
+        )
+        .await
+        .expect("insert synthetic legacy account");
+}
+
+async fn stored_security_state(fixture: &Fixture, id: &str) -> (String, i64, bool) {
+    let row = fixture
+        .store
+        .query_one(
+            "SELECT password_hash, session_version, active FROM accounts WHERE id = ?1",
+            &[SqlValue::Text(id.to_owned())],
+        )
+        .await
+        .expect("read stored account")
+        .expect("stored account exists");
+    let password_hash = row.text("password_hash").expect("hash").to_owned();
+    let session_version = row.integer("session_version").expect("version");
+    let active = row.integer("active").expect("active") == 1;
+    (password_hash, session_version, active)
+}
+
+/// Produces an Argon2id PHC hash using the weaker parameters the legacy
+/// Firestore service accepted, for the exact synthetic test password.
+fn weak_legacy_hash(password: &str) -> String {
+    legacy_hash_with_params(password, 8_192, 1, 1)
+}
+
+/// Produces an Argon2id PHC hash stronger than the current policy.
+fn stronger_legacy_hash(password: &str) -> String {
+    legacy_hash_with_params(password, 65_536, 3, 1)
+}
+
+fn legacy_hash_with_params(password: &str, memory_kib: u32, iterations: u32, lanes: u32) -> String {
+    use argon2::{
+        password_hash::{PasswordHasher, SaltString},
+        Algorithm, Argon2, Params, Version,
+    };
+
+    let params = Params::new(memory_kib, iterations, lanes, None).expect("legacy params");
+    let salt = SaltString::generate(&mut rand_core::OsRng);
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password(password.as_bytes(), &salt)
+        .expect("hash synthetic password")
+        .to_string()
 }
 
 // ---------------------------------------------------------------------------
@@ -833,3 +902,253 @@ async fn state_and_responses_never_render_the_session_secret() {
 }
 
 const PASSWORD_HASH_MARKER: &str = "$argon2id$";
+
+// ---------------------------------------------------------------------------
+// Login-time password-hash upgrade
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn login_upgrades_a_weaker_legacy_hash_after_success() {
+    let fixture = fixture().await;
+    let account_id = "legacy-upgrade-account";
+    let legacy_hash = weak_legacy_hash(PASSWORD);
+    insert_account_with_hash(&fixture, account_id, "legacy", &legacy_hash, true, 0).await;
+    assert!(auth::password::password_needs_rehash(&legacy_hash));
+
+    let reply = send(&fixture.router, login_request("legacy", PASSWORD)).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.body["user"]["username"], "legacy");
+    assert!(!reply.text.contains(PASSWORD_HASH_MARKER));
+    assert!(!reply.text.contains(PASSWORD));
+
+    let (stored_hash, session_version, active) = stored_security_state(&fixture, account_id).await;
+    assert!(active);
+    assert_ne!(stored_hash, legacy_hash, "weak hash was replaced");
+    assert!(auth::password::verify_password(&stored_hash, PASSWORD));
+    assert!(!auth::password::password_needs_rehash(&stored_hash));
+    assert_eq!(
+        session_version, 0,
+        "a parameter-only rehash must not revoke sessions"
+    );
+
+    let cookie = session_cookie(&reply.headers);
+    let session = send(&fixture.router, session_request(Some(&cookie))).await;
+    assert_eq!(session.body["user"]["username"], "legacy");
+}
+
+#[tokio::test]
+async fn login_with_a_current_policy_hash_does_not_rewrite_it() {
+    let fixture = fixture().await;
+    let account_id = "current-policy-account";
+    let current_hash = auth::password::hash_password(PASSWORD).expect("current-policy hash");
+    insert_account_with_hash(&fixture, account_id, "current", &current_hash, true, 0).await;
+
+    let reply = send(&fixture.router, login_request("current", PASSWORD)).await;
+    assert_eq!(reply.status, StatusCode::OK);
+
+    let (stored_hash, session_version, _) = stored_security_state(&fixture, account_id).await;
+    assert_eq!(
+        stored_hash, current_hash,
+        "current hash must be left intact"
+    );
+    assert_eq!(session_version, 0);
+}
+
+#[tokio::test]
+async fn login_accepts_a_stronger_hash_without_downgrading_it() {
+    let fixture = fixture().await;
+    let account_id = "stronger-policy-account";
+    let strong_hash = stronger_legacy_hash(PASSWORD);
+    insert_account_with_hash(&fixture, account_id, "stronger", &strong_hash, true, 0).await;
+
+    let reply = send(&fixture.router, login_request("stronger", PASSWORD)).await;
+    assert_eq!(reply.status, StatusCode::OK);
+
+    let (stored_hash, session_version, _) = stored_security_state(&fixture, account_id).await;
+    assert_eq!(
+        stored_hash, strong_hash,
+        "a stronger-than-policy hash must never be downgraded"
+    );
+    assert_eq!(session_version, 0);
+}
+
+#[tokio::test]
+async fn concurrent_password_reset_wins_over_the_upgrade_and_issues_no_session() {
+    let fixture = fixture().await;
+    let account_id = "legacy-reset-race";
+    let legacy_hash = weak_legacy_hash(PASSWORD);
+    insert_account_with_hash(&fixture, account_id, "legacyrace", &legacy_hash, true, 0).await;
+
+    // Interpose the reset between successful verification and the conditional
+    // upgrade write. This deterministically exercises the race the CAS exists
+    // to lose safely.
+    let repo = fixture.repo.clone();
+    let id = account_id.to_owned();
+    let hook: BeforePasswordUpgradeHook = Arc::new(move |_account| {
+        let repo = repo.clone();
+        let id = id.clone();
+        Box::pin(async move {
+            repo.update(
+                &id,
+                AccountPatch {
+                    password: Some(CHANGED_PASSWORD.to_owned()),
+                    ..AccountPatch::default()
+                },
+                &id,
+            )
+            .await
+            .expect("concurrent password reset");
+        })
+    });
+    let racing_router = router(
+        build_state(&fixture.repo, false, None)
+            .with_shared_rate_limiter(Arc::clone(&fixture.limiter))
+            .with_before_password_upgrade_hook(hook),
+    );
+
+    let reply = send(&racing_router, login_request("legacyrace", PASSWORD)).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        reply.body,
+        json!({ "message": "Username atau Password Guru Salah!" })
+    );
+    assert!(
+        set_cookies(&reply.headers).is_empty(),
+        "a stale credential must not receive a session"
+    );
+    assert!(!reply.text.contains(PASSWORD_HASH_MARKER));
+
+    let (stored_hash, session_version, active) = stored_security_state(&fixture, account_id).await;
+    assert!(active);
+    assert_eq!(
+        session_version, 1,
+        "only the reset changed the security version"
+    );
+    assert!(auth::password::verify_password(
+        &stored_hash,
+        CHANGED_PASSWORD
+    ));
+    assert!(!auth::password::verify_password(&stored_hash, PASSWORD));
+}
+
+#[tokio::test]
+async fn concurrent_disable_wins_over_the_upgrade_and_issues_no_session() {
+    let fixture = fixture().await;
+    let account_id = "legacy-disable-race";
+    let legacy_hash = weak_legacy_hash(PASSWORD);
+    insert_account_with_hash(&fixture, account_id, "legacydisable", &legacy_hash, true, 0).await;
+
+    let store = fixture.store.clone();
+    let id = account_id.to_owned();
+    let hook: BeforePasswordUpgradeHook = Arc::new(move |_account| {
+        let store = store.clone();
+        let id = id.clone();
+        Box::pin(async move {
+            store
+                .execute(
+                    "UPDATE accounts SET active = 0, \
+                     session_version = session_version + 1 WHERE id = ?1",
+                    &[SqlValue::Text(id)],
+                )
+                .await
+                .expect("concurrent disable");
+        })
+    });
+    let racing_router = router(
+        build_state(&fixture.repo, false, None)
+            .with_shared_rate_limiter(Arc::clone(&fixture.limiter))
+            .with_before_password_upgrade_hook(hook),
+    );
+
+    let reply = send(&racing_router, login_request("legacydisable", PASSWORD)).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    assert!(set_cookies(&reply.headers).is_empty());
+
+    let (stored_hash, session_version, active) = stored_security_state(&fixture, account_id).await;
+    assert!(!active);
+    assert_eq!(session_version, 1);
+    assert_eq!(
+        stored_hash, legacy_hash,
+        "a revoked account must not be upgraded"
+    );
+}
+
+#[tokio::test]
+async fn wrong_password_never_upgrades_a_weak_hash() {
+    let fixture = fixture().await;
+    let account_id = "legacy-wrong-password";
+    let legacy_hash = weak_legacy_hash(PASSWORD);
+    insert_account_with_hash(&fixture, account_id, "legacywrong", &legacy_hash, true, 0).await;
+
+    let reply = send(
+        &fixture.router,
+        login_request("legacywrong", "not-the-password"),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    assert!(set_cookies(&reply.headers).is_empty());
+
+    let (stored_hash, session_version, _) = stored_security_state(&fixture, account_id).await;
+    assert_eq!(stored_hash, legacy_hash);
+    assert_eq!(session_version, 0);
+}
+
+#[tokio::test]
+async fn inactive_account_with_a_weak_hash_is_never_upgraded() {
+    let fixture = fixture().await;
+    let account_id = "legacy-inactive";
+    let legacy_hash = weak_legacy_hash(PASSWORD);
+    insert_account_with_hash(
+        &fixture,
+        account_id,
+        "legacyinactive",
+        &legacy_hash,
+        false,
+        0,
+    )
+    .await;
+
+    let reply = send(&fixture.router, login_request("legacyinactive", PASSWORD)).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    assert!(set_cookies(&reply.headers).is_empty());
+
+    let (stored_hash, session_version, active) = stored_security_state(&fixture, account_id).await;
+    assert!(!active);
+    assert_eq!(stored_hash, legacy_hash);
+    assert_eq!(session_version, 0);
+}
+
+#[tokio::test]
+async fn unconfirmable_upgrade_fails_closed_without_issuing_a_session() {
+    let fixture = fixture().await;
+    let account_id = "legacy-storage-failure";
+    let legacy_hash = weak_legacy_hash(PASSWORD);
+    insert_account_with_hash(&fixture, account_id, "legacystorage", &legacy_hash, true, 0).await;
+
+    let store = fixture.store.clone();
+    let hook: BeforePasswordUpgradeHook = Arc::new(move |_account| {
+        let store = store.clone();
+        Box::pin(async move {
+            store
+                .execute("DROP TABLE accounts", &[])
+                .await
+                .expect("simulate storage failure during upgrade");
+        })
+    });
+    let failing_router = router(
+        build_state(&fixture.repo, false, None)
+            .with_shared_rate_limiter(Arc::clone(&fixture.limiter))
+            .with_before_password_upgrade_hook(hook),
+    );
+
+    let reply = send(&failing_router, login_request("legacystorage", PASSWORD)).await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        set_cookies(&reply.headers).is_empty(),
+        "an unconfirmed upgrade must not issue a session"
+    );
+    assert!(!reply.text.contains(PASSWORD_HASH_MARKER));
+    assert!(!reply.text.contains(PASSWORD));
+    assert!(!reply.text.contains("accounts"));
+    assert!(!reply.text.contains(SESSION_SECRET));
+}

@@ -20,7 +20,7 @@
 
 use examshield_backend::{accounts, auth, config, storage};
 
-use accounts::{AccountError, AccountPatch, AccountRepository, NewAccount};
+use accounts::{AccountError, AccountPatch, AccountRepository, NewAccount, PasswordUpgradeOutcome};
 use auth::{AccountDirectory, AccountRecord, Role};
 use config::SecretString;
 use std::path::PathBuf;
@@ -691,4 +691,250 @@ async fn concurrent_create_of_the_same_username_accepts_exactly_one() {
 fn _assert_send_sync() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<AccountRepository>();
+}
+
+// ---------------------------------------------------------------------------
+// Conditional password-hash upgrade
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn conditional_password_upgrade_applies_only_to_the_exact_stored_state() {
+    let (_dir, repo) = repository().await;
+    let created = repo
+        .create(teacher("upgrade.teacher"))
+        .await
+        .expect("create teacher");
+    let original = repo
+        .find_account_by_id(&created.id)
+        .await
+        .expect("lookup")
+        .expect("account");
+    let replacement = auth::password::hash_password(PASSWORD).expect("replacement hash");
+    let second_replacement = auth::password::hash_password(PASSWORD).expect("second replacement");
+
+    assert_eq!(
+        repo.upgrade_password_hash_if_current(
+            &created.id,
+            &original.password_hash,
+            original.session_version,
+            &replacement,
+        )
+        .await
+        .expect("conditional upgrade"),
+        PasswordUpgradeOutcome::Applied
+    );
+
+    let upgraded = repo
+        .find_account_by_id(&created.id)
+        .await
+        .expect("lookup")
+        .expect("account");
+    assert_eq!(upgraded.password_hash, replacement);
+    assert_eq!(
+        upgraded.session_version, original.session_version,
+        "a parameter-only rehash is not a credential change"
+    );
+    assert!(auth::password::verify_password(
+        &upgraded.password_hash,
+        PASSWORD
+    ));
+
+    // A second request that still carries the pre-upgrade value must lose.
+    assert_eq!(
+        repo.upgrade_password_hash_if_current(
+            &created.id,
+            &original.password_hash,
+            original.session_version,
+            &second_replacement,
+        )
+        .await
+        .expect("conditional upgrade"),
+        PasswordUpgradeOutcome::SecurityStateChanged
+    );
+    let unchanged = repo
+        .find_account_by_id(&created.id)
+        .await
+        .expect("lookup")
+        .expect("account");
+    assert_eq!(unchanged.password_hash, replacement);
+}
+
+#[tokio::test]
+async fn conditional_upgrade_loses_to_a_concurrent_password_reset() {
+    let (_dir, repo) = repository().await;
+    let created = repo
+        .create(teacher("upgrade.reset"))
+        .await
+        .expect("create teacher");
+    let original = repo
+        .find_account_by_id(&created.id)
+        .await
+        .expect("lookup")
+        .expect("account");
+
+    repo.update(
+        &created.id,
+        AccountPatch {
+            password: Some("ResetPassword!24".to_owned()),
+            ..AccountPatch::default()
+        },
+        &created.id,
+    )
+    .await
+    .expect("concurrent password reset");
+    let reset = repo
+        .find_account_by_id(&created.id)
+        .await
+        .expect("lookup")
+        .expect("account");
+    assert_ne!(reset.password_hash, original.password_hash);
+    assert!(reset.session_version > original.session_version);
+
+    let replacement = auth::password::hash_password(PASSWORD).expect("replacement hash");
+    assert_eq!(
+        repo.upgrade_password_hash_if_current(
+            &created.id,
+            &original.password_hash,
+            original.session_version,
+            &replacement,
+        )
+        .await
+        .expect("conditional upgrade"),
+        PasswordUpgradeOutcome::SecurityStateChanged
+    );
+
+    let after = repo
+        .find_account_by_id(&created.id)
+        .await
+        .expect("lookup")
+        .expect("account");
+    assert_eq!(
+        after.password_hash, reset.password_hash,
+        "a failed upgrade must never overwrite the reset hash"
+    );
+    assert_eq!(after.session_version, reset.session_version);
+    assert!(auth::password::verify_password(
+        &after.password_hash,
+        "ResetPassword!24"
+    ));
+}
+
+#[tokio::test]
+async fn conditional_upgrade_rejects_inactive_and_missing_accounts() {
+    let (_dir, repo) = repository().await;
+    let admin = repo
+        .create(superadmin("upgrade.admin"))
+        .await
+        .expect("create admin");
+    let created = repo
+        .create(teacher("upgrade.disabled"))
+        .await
+        .expect("create teacher");
+    repo.update(&created.id, active(false), &admin.id)
+        .await
+        .expect("disable teacher");
+
+    let disabled = repo
+        .find_account_by_id(&created.id)
+        .await
+        .expect("lookup")
+        .expect("account");
+    assert!(!disabled.active);
+    let replacement = auth::password::hash_password(PASSWORD).expect("replacement hash");
+
+    assert_eq!(
+        repo.upgrade_password_hash_if_current(
+            &created.id,
+            &disabled.password_hash,
+            disabled.session_version,
+            &replacement,
+        )
+        .await
+        .expect("conditional upgrade"),
+        PasswordUpgradeOutcome::SecurityStateChanged
+    );
+    let after = repo
+        .find_account_by_id(&created.id)
+        .await
+        .expect("lookup")
+        .expect("account");
+    assert_eq!(after.password_hash, disabled.password_hash);
+    assert_eq!(after.session_version, disabled.session_version);
+
+    assert_eq!(
+        repo.upgrade_password_hash_if_current(
+            "missing-account",
+            &disabled.password_hash,
+            disabled.session_version,
+            &replacement,
+        )
+        .await
+        .expect("conditional upgrade"),
+        PasswordUpgradeOutcome::SecurityStateChanged
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_conditional_upgrades_apply_exactly_once() {
+    let dir = TempDir::new().expect("temp dir");
+    let (_store, first, second) = race_repository(&dir).await;
+    let created = first
+        .create(teacher("upgrade.race"))
+        .await
+        .expect("create teacher");
+    let original = first
+        .find_account_by_id(&created.id)
+        .await
+        .expect("lookup")
+        .expect("account");
+    let first_hash = auth::password::hash_password(PASSWORD).expect("first hash");
+    let second_hash = auth::password::hash_password(PASSWORD).expect("second hash");
+
+    let left = first.upgrade_password_hash_if_current(
+        &created.id,
+        &original.password_hash,
+        original.session_version,
+        &first_hash,
+    );
+    let right = second.upgrade_password_hash_if_current(
+        &created.id,
+        &original.password_hash,
+        original.session_version,
+        &second_hash,
+    );
+    let (left, right) = tokio::join!(left, right);
+    let outcomes = [
+        left.expect("first conditional upgrade"),
+        right.expect("second conditional upgrade"),
+    ];
+
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|outcome| **outcome == PasswordUpgradeOutcome::Applied)
+            .count(),
+        1,
+        "exactly one conditional upgrade may win"
+    );
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|outcome| **outcome == PasswordUpgradeOutcome::SecurityStateChanged)
+            .count(),
+        1
+    );
+
+    let final_record = first
+        .find_account_by_id(&created.id)
+        .await
+        .expect("lookup")
+        .expect("account");
+    assert!(
+        final_record.password_hash == first_hash || final_record.password_hash == second_hash,
+        "the winning replacement hash must be persisted"
+    );
+    assert!(!auth::password::password_needs_rehash(
+        &final_record.password_hash
+    ));
+    assert_eq!(final_record.session_version, original.session_version);
 }

@@ -13,6 +13,22 @@ use crate::storage::{Row, SqlValue, StorageError, Store, Transaction, Transactio
 const SELECT_COLUMNS: &str = "SELECT id, username, password_hash, role, active, \
                               session_version, created_at, updated_at FROM accounts";
 
+/// Outcome of a conditional password-hash upgrade.
+///
+/// The upgrade is a compare-and-swap on the stored hash and the account's
+/// security state. It is deliberately not a credential change: a successful
+/// parameter-only rehash leaves `session_version` untouched, while a
+/// concurrent reset, revoke, or delete makes the swap lose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasswordUpgradeOutcome {
+    /// The expected security state still held and the replacement hash was
+    /// persisted.
+    Applied,
+    /// The account is missing, inactive, or its hash/session version changed
+    /// after the caller read it. Nothing was written.
+    SecurityStateChanged,
+}
+
 /// Async account repository over the existing storage adapter.
 ///
 /// Cheap to clone because [`Store`] is cheap to clone.
@@ -181,6 +197,44 @@ impl AccountRepository {
             .map_err(storage_error)?;
 
         let result = delete_in_transaction(&transaction, id, actor_id).await;
+        commit_or_rollback(transaction, result).await
+    }
+
+    /// Replaces a stored password hash only when the caller's snapshot still
+    /// matches the account's security state.
+    ///
+    /// The read, comparison, write, and commit run in one `BEGIN IMMEDIATE`
+    /// transaction. Independent service instances therefore serialize, so a
+    /// password reset, revocation, disable, role change, or concurrent upgrade
+    /// that committed first makes this call return
+    /// [`PasswordUpgradeOutcome::SecurityStateChanged`] without writing
+    /// anything. A failed or losing upgrade can never overwrite another
+    /// writer's hash.
+    ///
+    /// `session_version` is intentionally not bumped: rehashing the same
+    /// verified password with stronger parameters is not a credential change.
+    pub async fn upgrade_password_hash_if_current(
+        &self,
+        id: &str,
+        expected_password_hash: &str,
+        expected_session_version: i64,
+        new_password_hash: &str,
+    ) -> Result<PasswordUpgradeOutcome, AccountError> {
+        let transaction = self
+            .store
+            .begin(TransactionMode::Immediate)
+            .await
+            .map_err(storage_error)?;
+
+        let result = upgrade_password_in_transaction(
+            &transaction,
+            id,
+            expected_password_hash,
+            expected_session_version,
+            new_password_hash,
+        )
+        .await;
+
         commit_or_rollback(transaction, result).await
     }
 }
@@ -371,6 +425,48 @@ async fn delete_in_transaction(
         return Err(AccountError::NotFound);
     }
     Ok(())
+}
+
+async fn upgrade_password_in_transaction(
+    transaction: &Transaction,
+    id: &str,
+    expected_password_hash: &str,
+    expected_session_version: i64,
+    new_password_hash: &str,
+) -> Result<PasswordUpgradeOutcome, AccountError> {
+    let Some(existing) = load_stored(transaction, id).await? else {
+        return Ok(PasswordUpgradeOutcome::SecurityStateChanged);
+    };
+
+    if !existing.public.active
+        || existing.session_version != expected_session_version
+        || existing.password_hash != expected_password_hash
+    {
+        return Ok(PasswordUpgradeOutcome::SecurityStateChanged);
+    }
+
+    // The WHERE clause repeats the precondition so even a future caller that
+    // forgets the transaction cannot turn this into an unconditional write.
+    let updated = transaction
+        .execute(
+            "UPDATE accounts SET password_hash = ?1, \
+             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+             WHERE id = ?2 AND password_hash = ?3 AND session_version = ?4 AND active = 1",
+            &[
+                SqlValue::Text(new_password_hash.to_owned()),
+                SqlValue::Text(id.to_owned()),
+                SqlValue::Text(expected_password_hash.to_owned()),
+                SqlValue::Integer(expected_session_version),
+            ],
+        )
+        .await
+        .map_err(storage_error)?;
+
+    if updated == 0 {
+        return Ok(PasswordUpgradeOutcome::SecurityStateChanged);
+    }
+
+    Ok(PasswordUpgradeOutcome::Applied)
 }
 
 // ---------------------------------------------------------------------------
