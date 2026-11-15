@@ -99,8 +99,8 @@ impl AuditLog {
                 .integer("total_violations")
                 .filter(|value| *value >= 0)
                 .ok_or(AuditError::Corrupt)?,
-            kind: required_text(row, "kind")?,
-            attempt_id: required_text(row, "attempt_id")?,
+            kind: optional_text(row, "kind"),
+            attempt_id: optional_text(row, "attempt_id"),
         })
     }
 }
@@ -109,6 +109,10 @@ fn required_text(row: &Row, column: &str) -> Result<String, AuditError> {
     row.text(column)
         .map(str::to_owned)
         .ok_or(AuditError::Corrupt)
+}
+
+fn optional_text(row: &Row, column: &str) -> Option<String> {
+    row.text(column).map(str::to_owned)
 }
 
 fn storage_error(_: StorageError) -> AuditError {

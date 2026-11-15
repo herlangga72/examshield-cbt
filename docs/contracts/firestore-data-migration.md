@@ -153,8 +153,8 @@ Firestore audit documents created by `recordAttemptLog` contain
 | Firestore | Target | Transformation |
 |---|---|---|
 | document id | `id` | preserved |
-| `attemptId` | `attempt_id` | preserved |
-| `kind` | `kind` | one of `violation`, `unlock`, `unlock-code`, `exit`, `reload`, `expired`, `extend` |
+| `attemptId` | `attempt_id` | optional; missing/null is preserved as SQL `NULL` and is never inferred |
+| `kind` | `kind` | optional; when present, one of `violation`, `unlock`, `unlock-code`, `exit`, `reload`, `expired`, `extend`; missing/null stays `NULL` and is never inferred |
 | `violationType` (fallback `reason`) | `reason` | 1-512 characters; `violationType` wins |
 | `totalViolations` | `total_violations` | non-negative integer |
 | `studentName`, `nisn`, `subject` | snake_case snapshot columns | length validated |
@@ -162,9 +162,20 @@ Firestore audit documents created by `recordAttemptLog` contain
 | `createdAt` | `created_at` | required canonical timestamp |
 | legacy `detail` | none | blocks by default; explicit `--allow-dropped-fields` downgrades to warning |
 
-Logs remain append-only in the target schema. Orphan attempt references are kept
-with a warning because discarding audit history would be silent data loss.
-`--strict-relationships` turns orphan log references into blocking errors.
+Logs remain append-only in the target schema. Production rehearsal found 27
+older audit documents with the exact shape
+`createdAt,id,nisn,studentName,subject,timestamp,totalViolations,violationType`;
+they carry neither `attemptId` nor `kind`. Nine newer documents carry both. The
+transform therefore emits `NULL` for an absent identifier or kind. It does not
+copy the document id into `attempt_id`, derive `kind` from `violationType`, or
+drop the row. Migration `0004_nullable_legacy_logs.sql` makes both columns
+nullable and rebuilds `logs` without changing any stored value.
+
+Orphan attempt references are kept with a warning because discarding audit
+history would be silent data loss. A log whose `attemptId` was absent is not an
+orphan: relationship checks apply only when the value is present.
+`--strict-relationships` turns a present-but-missing attempt reference into a
+blocking error.
 
 ### settings/portal -> settings
 
@@ -230,7 +241,8 @@ prints hashes.
 | Exam URL/global-URL policy conflict | blocking error |
 | Duplicate settings document or non-portal id | blocking error |
 | Attempt references absent exam | warning; attempt retained |
-| Log references absent attempt | warning by default; blocking with `--strict-relationships` |
+| Log has no `attemptId`/`kind` | accepted; both target columns are `NULL` |
+| Log references an absent attempt | warning by default; blocking with `--strict-relationships` |
 | Log snapshot differs from current attempt | warning; log snapshot preserved |
 | Missing settings document | warning; no fabricated row |
 | Missing attempt counters | explicit default-to-0 warning |
@@ -333,7 +345,10 @@ CLI exit behavior. It uses synthetic fixtures only.
 8. **Sessions do not migrate.** Old Firestore `__session` cookies are not valid
    after cutover; users must log in again. Account rows and password hashes are
    preserved.
-9. **Revision and append-only triggers.** Target migrations `0002`/`0003` add
-   rate-limit and monitoring-revision objects. The rehearsal applies
-   `0001`, `0002`, and `0003`; attempt revisions are assigned by the target
-   triggers, and log rows remain update/delete protected.
+9. **Revision, legacy logs, and append-only triggers.** Target migrations
+   `0002`/`0003` add rate-limit and monitoring-revision objects, and `0004`
+   makes `logs.attempt_id` and `logs.kind` nullable for legacy audit rows. The
+   rehearsal applies `0001`, `0002`, `0003`, and `0004`; attempt revisions are
+   assigned by the target triggers, and log rows remain update/delete
+   protected. The remote import worker verifies this exact schema, including
+   the rebuilt `logs` table and the four ledger versions.

@@ -299,8 +299,10 @@ pub struct MonitoringLog {
     pub subject: String,
     pub violation_type: String,
     pub total_violations: i64,
-    pub kind: String,
-    pub attempt_id: String,
+    /// Absent for legacy audit rows that predate the `kind` field.
+    pub kind: Option<String>,
+    /// Absent for legacy audit rows that predate the `attemptId` field.
+    pub attempt_id: Option<String>,
 }
 
 /// SQL-backed monitoring reader. Cheap to clone because [`Store`] is cheap.
@@ -865,8 +867,8 @@ fn parse_log(row: &Row) -> Result<MonitoringLog, MonitoringError> {
         total_violations: row
             .integer("total_violations")
             .ok_or(MonitoringError::Corrupt)?,
-        kind: required_text(row, "kind")?,
-        attempt_id: required_text(row, "attempt_id")?,
+        kind: optional_text(row, "kind"),
+        attempt_id: optional_text(row, "attempt_id"),
     })
 }
 

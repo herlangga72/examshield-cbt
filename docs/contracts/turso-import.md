@@ -44,9 +44,10 @@ Before any write, all of the following must be true:
    `https://<host>.turso.io`. Userinfo, paths, queries, fragments, explicit
    ports, other schemes, and non-`turso.io` hosts are refused.
 3. The target already contains the exact reviewed schema from
-   `backend/migrations/0001_initial.sql`, `0002_rate_limits.sql`, and
-   `0003_monitoring_revision.sql`, applied by the normal migration runner.
-4. `schema_migrations` contains exactly those three versions with the exact
+   `backend/migrations/0001_initial.sql`, `0002_rate_limits.sql`,
+   `0003_monitoring_revision.sql`, and `0004_nullable_legacy_logs.sql`, applied
+   by the normal migration runner.
+4. `schema_migrations` contains exactly those four versions with the exact
    SHA-256 of each reviewed SQL file. A missing, extra, reordered, or altered
    ledger row blocks the import.
 5. Every application table (`accounts`, `exams`, `attempts`, `logs`,

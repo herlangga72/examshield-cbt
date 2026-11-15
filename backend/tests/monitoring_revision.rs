@@ -544,9 +544,12 @@ async fn an_existing_database_upgrades_without_losing_rows_or_future_changes() {
     let report = run_migrations(&store, embedded_migrations())
         .await
         .expect("apply 0003 on top of existing rows");
-    assert_eq!(
-        report.applied.last().map(String::as_str),
-        Some(query::SCHEMA_VERSION)
+    assert!(
+        report
+            .applied
+            .iter()
+            .any(|version| version == query::SCHEMA_VERSION),
+        "the runner must apply the revision migration"
     );
     for index in 0..3 {
         assert_eq!(revision_of(&store, &format!("legacy-{index}")).await, 0);
@@ -584,9 +587,12 @@ async fn the_real_migration_runner_applies_the_revision_migration() {
     let report = run_migrations(&store, embedded_migrations())
         .await
         .expect("apply embedded migration set including 0003");
-    assert_eq!(
-        report.applied.last().map(String::as_str),
-        Some(query::SCHEMA_VERSION)
+    assert!(
+        report
+            .applied
+            .iter()
+            .any(|version| version == query::SCHEMA_VERSION),
+        "the runner must apply the revision migration"
     );
 
     insert_attempt(&store, "after-runner", LATER_ISO, now_ms() + 3_600_000, 0).await;

@@ -673,7 +673,7 @@ struct TodayExam {
 #[serde(rename_all = "camelCase")]
 struct DashboardLog {
     id: String,
-    kind: String,
+    kind: Option<String>,
     student_name: String,
     nisn: String,
     subject: String,

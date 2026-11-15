@@ -46,6 +46,10 @@ pub const VIOLATIONS_PAGE_LOG_LIMIT: u32 = 500;
 /// The internal `reason` column is exposed as `violationType`; the internal
 /// column name never appears in JSON. Snapshot fields preserve the student and
 /// subject as they were when the event was recorded.
+///
+/// `kind` and `attempt_id` are optional because legacy Firestore audit
+/// documents predate both fields. A `None` value means the historical record
+/// did not contain it; readers must not synthesize an identifier or kind.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuditLog {
@@ -57,8 +61,8 @@ pub struct AuditLog {
     pub subject: String,
     pub violation_type: String,
     pub total_violations: i64,
-    pub kind: String,
-    pub attempt_id: String,
+    pub kind: Option<String>,
+    pub attempt_id: Option<String>,
 }
 
 /// `{logs,limit}` response for `GET /api/logs`.
@@ -208,8 +212,8 @@ mod tests {
             subject: "Matematika".to_owned(),
             violation_type: "Pindah tab".to_owned(),
             total_violations: 2,
-            kind: "violation".to_owned(),
-            attempt_id: "attempt".to_owned(),
+            kind: Some("violation".to_owned()),
+            attempt_id: Some("attempt".to_owned()),
         };
         let json = serde_json::to_value(&log).expect("serialize");
         assert_eq!(json["createdAt"], "2026-11-15T00:00:00.000Z");
@@ -218,5 +222,25 @@ mod tests {
         assert_eq!(json["totalViolations"], 2);
         assert_eq!(json["attemptId"], "attempt");
         assert!(json.get("reason").is_none());
+    }
+
+    #[test]
+    fn legacy_audit_logs_serialize_absent_identity_as_null() {
+        let log = AuditLog {
+            id: "legacy".to_owned(),
+            created_at: "2026-11-15T00:00:00.000Z".to_owned(),
+            timestamp: "15/11/2026, 07.00.00".to_owned(),
+            student_name: "Budi".to_owned(),
+            nisn: "0099999999".to_owned(),
+            subject: "Matematika".to_owned(),
+            violation_type: "Pindah tab".to_owned(),
+            total_violations: 1,
+            kind: None,
+            attempt_id: None,
+        };
+        let json = serde_json::to_value(&log).expect("serialize");
+        assert!(json["kind"].is_null());
+        assert!(json["attemptId"].is_null());
+        assert_eq!(json["violationType"], "Pindah tab");
     }
 }

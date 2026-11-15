@@ -548,8 +548,17 @@ function transformLogs(snapshot, context) {
 			}
 		}
 
-		const attemptId = requiredString(document.data, 'attemptId', path, context, { min: 1, max: 200 });
-		const kind = requiredString(document.data, 'kind', path, context, { min: 1, max: 32 });
+		// Legacy audit documents predate `attemptId` and `kind`. Their absence is
+		// preserved as SQL NULL; neither value is inferred from another field.
+		const attemptId = optionalLogIdentifier(
+			document.data.attemptId,
+			`${path}.attemptId`,
+			context,
+			{ max: 200 }
+		);
+		const kind = optionalLogIdentifier(document.data.kind, `${path}.kind`, context, {
+			max: 32
+		});
 		if (kind !== null && !LOG_KINDS.has(kind)) {
 			context.error('log-kind-invalid', `${path}.kind`, 'Log kind is not one of the target audit kinds.');
 		}
@@ -738,6 +747,7 @@ function checkRelationships(rows, context) {
 		}
 	}
 	for (const log of rows.logs) {
+		if (log.attempt_id === null) continue;
 		const attempt = attemptsById.get(log.attempt_id);
 		if (!attempt) {
 			const message =
@@ -776,6 +786,38 @@ function checkInlineId(document, context) {
 			'The inline id field differs from the document id; the tool will not choose one silently.'
 		);
 	}
+}
+
+/**
+ * Optional log identifier. Missing/null is preserved as `null`; a present
+ * value must be a non-empty string within the target column bound.
+ *
+ * @param {unknown} value
+ * @param {string} path
+ * @param {ReturnType<typeof createContext>} context
+ * @param {{max:number}} bounds
+ * @returns {string | null}
+ */
+function optionalLogIdentifier(value, path, context, bounds) {
+	if (value === undefined || value === null) return null;
+	if (typeof value !== 'string') {
+		context.error('invalid-type', path, 'Field must be a string.');
+		return null;
+	}
+	const length = Array.from(value).length;
+	if (length < 1) {
+		context.error('invalid-length', path, 'Field must be at least 1 characters.');
+		return null;
+	}
+	if (length > bounds.max) {
+		context.error('invalid-length', path, `Field must be at most ${bounds.max} characters.`);
+		return null;
+	}
+	if (value.includes('\u0000')) {
+		context.error('invalid-character', path, 'Field contains a NUL character.');
+		return null;
+	}
+	return value;
 }
 
 /**

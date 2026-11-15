@@ -3,6 +3,9 @@
 Task B3 schema portion only. This directory currently contains:
 
 - `0001_initial.sql` - initial SQLite/libSQL-compatible schema for the empty Turso database.
+- `0002_rate_limits.sql` - shared rate-limit buckets.
+- `0003_monitoring_revision.sql` - monotonic attempt revision for the monitoring feed.
+- `0004_nullable_legacy_logs.sql` - nullable `logs.attempt_id` / `logs.kind` for legacy audit rows.
 - `tests/schema_test.sh` - standalone local validation using the `sqlite3` CLI.
 
 The migration runner (`backend/src/storage/migrate.rs`), startup schema check, and the
@@ -28,7 +31,7 @@ Latest local result (SQLite 3.53.4): `96 passed, 0 failed`.
 | `accounts` | Teacher and superadmin identities | normalized unique `username`, `password_hash`, `role`, `active`, `session_version`, timestamps |
 | `exams` | Exam schedules and form URL policy | `subject`, `date`, `start_time`, `end_time`, `duration`, `pin`, `url`, `uses_global_url`, timestamps |
 | `attempts` | Student exam sessions | `exam_id`, snapshot `subject`, `student_name`, `nisn`, `client_id`, `status`, `deadline`, counters, unlock fields, timestamps |
-| `logs` | Append-only audit trail | `attempt_id`, `kind`, `reason`, snapshot student/exam fields, legacy display `timestamp`, `created_at` |
+| `logs` | Append-only audit trail | nullable `attempt_id` / `kind` (legacy rows predate them), `reason`, snapshot student/exam fields, legacy display `timestamp`, `created_at` |
 | `settings` | Singleton portal settings | `id = 'portal'`, `google_form_url`, `webhook_url`, `initialized`, timestamps |
 
 Column mapping follows `docs/contracts/api-inventory.md` and the current `src/lib/server/**`
@@ -53,7 +56,11 @@ store. JSON camelCase names are mapped by the future Rust repository; for exampl
   expiration path is not over-constrained.
 - `logs` rejects updates and deletes through triggers, preserving append-only audit evidence. The
   stored reason allows up to 512 characters because extension audit text prefixes the 200-character
-  supplied reason.
+  supplied reason. `attempt_id` and `kind` are nullable so pre-2026 audit documents that recorded
+  neither field survive migration without a fabricated identifier or kind. When present, both keep
+  their non-empty check and `kind` keeps the reviewed kind set. Migration `0004` rebuilds the table
+  to change the constraints, copies every value, recreates the indexes, and recreates both
+  append-only triggers.
 - `settings` permits at most one row, identified by `id = 'portal'`. The row is not seeded; the
   repository should fall back to empty URLs until the runner/bootstrap or first update creates it.
   A created row defaults to `initialized = 1`, matching the legacy store's post-initialization

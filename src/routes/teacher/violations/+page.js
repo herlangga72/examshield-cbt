@@ -6,6 +6,11 @@ function asString(value) {
 }
 
 /** @param {unknown} value */
+function asNullableString(value) {
+	return typeof value === 'string' && value !== '' ? value : null;
+}
+
+/** @param {unknown} value */
 function asNumber(value) {
 	return typeof value === 'number' && Number.isFinite(value) ? value : 0;
 }
@@ -24,13 +29,15 @@ function toLog(value) {
 		subject: asString(log.subject),
 		violationType: asString(log.violationType),
 		totalViolations: asNumber(log.totalViolations),
-		kind: asString(log.kind),
-		attemptId: asString(log.attemptId)
+		// Legacy audit rows predate both fields. Preserve their absence so the
+		// page can apply its own display fallback without inventing storage data.
+		kind: asNullableString(log.kind),
+		attemptId: asNullableString(log.attemptId)
 	};
 }
 
 /**
- * @typedef {{ id:string, createdAt:string, timestamp:string, studentName:string, nisn:string, subject:string, violationType:string, totalViolations:number, kind:string, attemptId:string, detail?:string }} ViolationLog
+ * @typedef {{ id:string, createdAt:string, timestamp:string, studentName:string, nisn:string, subject:string, violationType:string, totalViolations:number, kind:string|null, attemptId:string|null, detail?:string }} ViolationLog
  * @typedef {{ logs:ViolationLog[], logLimit:number, truncated:boolean }} ViolationsData
  */
 

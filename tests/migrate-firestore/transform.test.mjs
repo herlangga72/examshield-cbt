@@ -258,6 +258,63 @@ test('log snapshot mismatches are reported but preserved', () => {
 	assert.equal(plan.rows.logs.length, 1);
 });
 
+test('legacy logs without attemptId and kind are preserved as null', () => {
+	const snapshot = minimalSnapshot({
+		exams: [exam()],
+		attempts: [attempt()],
+		logs: [log({ attemptId: undefined, kind: undefined })]
+	});
+	const plan = transformSnapshot(snapshot);
+	assert.equal(plan.errors.length, 0);
+	assert.equal(plan.rows.logs.length, 1);
+	assert.equal(plan.rows.logs[0].attempt_id, null);
+	assert.equal(plan.rows.logs[0].kind, null);
+	assert.equal(plan.rows.logs[0].reason, 'Memuat ulang halaman ujian');
+	assert.equal(plan.rows.logs[0].student_name, 'Siswa Sintetis');
+	assert.equal(hasCode(plan, 'orphan-log-attempt'), false);
+});
+
+test('partial legacy log identity keeps the present field and leaves the other null', () => {
+	const missingKind = transformSnapshot(
+		minimalSnapshot({
+			exams: [exam()],
+			attempts: [attempt()],
+			logs: [log({ kind: undefined })]
+		})
+	);
+	assert.equal(missingKind.errors.length, 0);
+	assert.equal(missingKind.rows.logs[0].attempt_id, 'attempt_test');
+	assert.equal(missingKind.rows.logs[0].kind, null);
+
+	const missingAttempt = transformSnapshot(
+		minimalSnapshot({
+			exams: [exam()],
+			attempts: [attempt()],
+			logs: [log({ attemptId: undefined })]
+		})
+	);
+	assert.equal(missingAttempt.errors.length, 0);
+	assert.equal(missingAttempt.rows.logs[0].attempt_id, null);
+	assert.equal(missingAttempt.rows.logs[0].kind, 'violation');
+});
+
+test('empty log identifiers and unknown kinds still fail closed', () => {
+	const plan = transformSnapshot(
+		minimalSnapshot({
+			exams: [exam()],
+			attempts: [attempt()],
+			logs: [
+				log({ id: 'log_empty_attempt', attemptId: '' }),
+				log({ id: 'log_empty_kind', kind: '' }),
+				log({ id: 'log_bad_kind', kind: 'note' })
+			]
+		})
+	);
+	assert.ok(hasCode(plan, 'invalid-length'));
+	assert.ok(hasCode(plan, 'log-kind-invalid'));
+	assert.equal(plan.errors.length >= 2, true);
+});
+
 test('optional detail is blocked unless explicitly dropped', () => {
 	const snapshot = minimalSnapshot({
 		exams: [exam()],

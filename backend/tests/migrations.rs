@@ -87,12 +87,13 @@ fn registered_migrations_match_committed_files() {
 
     assert_eq!(
         migrations.len(),
-        3,
+        4,
         "all committed migrations are registered"
     );
     assert_eq!(migrations[0].version, "0001_initial");
     assert_eq!(migrations[1].version, "0002_rate_limits");
     assert_eq!(migrations[2].version, "0003_monitoring_revision");
+    assert_eq!(migrations[3].version, "0004_nullable_legacy_logs");
     assert_eq!(
         migrations[1].version,
         rate_limit::SCHEMA_VERSION,
@@ -119,6 +120,12 @@ fn registered_migrations_match_committed_files() {
         .contains("CREATE TABLE monitoring_revision"));
     assert!(migrations[2].sql.contains("ADD COLUMN revision"));
     assert!(migrations[2].sql.contains("idx_attempts_revision_id"));
+    assert!(migrations[3]
+        .sql
+        .contains("CREATE TABLE logs_0004_nullable"));
+    assert!(migrations[3].sql.contains("attempt_id        TEXT CHECK"));
+    assert!(migrations[3].sql.contains("logs_reject_update"));
+    assert!(migrations[3].sql.contains("logs_reject_delete"));
 }
 
 #[tokio::test]
@@ -207,6 +214,7 @@ async fn upgrade_from_0001_applies_pending_migrations() {
         vec![
             "0002_rate_limits".to_owned(),
             "0003_monitoring_revision".to_owned(),
+            "0004_nullable_legacy_logs".to_owned(),
         ],
         "only the pending migrations are applied, in order"
     );
@@ -254,7 +262,10 @@ async fn upgrade_from_0002_applies_only_0003() {
 
     assert_eq!(
         upgraded.applied,
-        vec!["0003_monitoring_revision".to_owned()]
+        vec![
+            "0003_monitoring_revision".to_owned(),
+            "0004_nullable_legacy_logs".to_owned(),
+        ]
     );
     assert_eq!(upgraded.already_applied, 2);
     assert!(table_exists(&store, "monitoring_revision").await);
@@ -264,6 +275,154 @@ async fn upgrade_from_0002_applies_only_0003() {
         count_rows(&store, "schema_migrations").await,
         migrations.len() as i64
     );
+}
+
+#[tokio::test]
+async fn upgrade_from_0003_applies_only_0004_and_preserves_every_audit_field() {
+    let dir = TempDir::new().expect("temp dir");
+    let store = open_store(&dir).await;
+    let migrations = embedded_migrations();
+
+    run_migrations(&store, &migrations[..3])
+        .await
+        .expect("apply the pre-nullable-log schema");
+    // A row written by the 0003 schema has both identifiers. The upgrade must
+    // copy every column without rewriting it.
+    store
+        .execute(
+            "INSERT INTO logs (\
+                 id, attempt_id, kind, reason, total_violations, student_name, nisn, \
+                 subject, \"timestamp\", created_at\
+             ) VALUES (\
+                 'legacy-existing', 'attempt-existing', 'unlock', 'Kode buka', 4, \
+                 'Siti', '0012345678', 'Matematika', '15/11/2026, 07.00.00', \
+                 '2025-01-01T00:00:00.000Z'\
+             )",
+            &[],
+        )
+        .await
+        .expect("seed a pre-0004 audit row");
+
+    let upgraded = run_migrations(&store, migrations)
+        .await
+        .expect("upgrade an existing 0003 database");
+
+    assert_eq!(
+        upgraded.applied,
+        vec!["0004_nullable_legacy_logs".to_owned()]
+    );
+    assert_eq!(upgraded.already_applied, 3);
+
+    let preserved = store
+        .query_one(
+            "SELECT attempt_id, kind, reason, total_violations, student_name, nisn, \
+                    subject, \"timestamp\", created_at \
+             FROM logs WHERE id = 'legacy-existing'",
+            &[],
+        )
+        .await
+        .expect("read preserved audit row")
+        .expect("preserved audit row");
+    assert_eq!(preserved.text("attempt_id"), Some("attempt-existing"));
+    assert_eq!(preserved.text("kind"), Some("unlock"));
+    assert_eq!(preserved.text("reason"), Some("Kode buka"));
+    assert_eq!(preserved.integer("total_violations"), Some(4));
+    assert_eq!(preserved.text("student_name"), Some("Siti"));
+    assert_eq!(preserved.text("nisn"), Some("0012345678"));
+    assert_eq!(preserved.text("subject"), Some("Matematika"));
+    assert_eq!(preserved.text("timestamp"), Some("15/11/2026, 07.00.00"));
+    assert_eq!(
+        preserved.text("created_at"),
+        Some("2025-01-01T00:00:00.000Z")
+    );
+
+    // The production rehearsal shape: neither identifier was recorded. Both
+    // stay NULL instead of being fabricated.
+    store
+        .execute(
+            "INSERT INTO logs (\
+                 id, reason, total_violations, student_name, nisn, subject, \
+                 \"timestamp\", created_at\
+             ) VALUES (\
+                 'legacy-null', 'Pindah tab', 1, 'Budi', '0099999999', \
+                 'Informatika', '15/11/2026, 08.00.00', \
+                 '2025-01-02T00:00:00.000Z'\
+             )",
+            &[],
+        )
+        .await
+        .expect("legacy audit row without identifiers is accepted");
+    let legacy = store
+        .query_one(
+            "SELECT attempt_id, kind FROM logs WHERE id = 'legacy-null'",
+            &[],
+        )
+        .await
+        .expect("read legacy row")
+        .expect("legacy row");
+    assert_eq!(legacy.text("attempt_id"), None);
+    assert_eq!(legacy.text("kind"), None);
+
+    // Present values keep their constraints.
+    assert!(store
+        .execute(
+            "INSERT INTO logs (id, attempt_id, reason, student_name, nisn, subject, \
+                               \"timestamp\") \
+             VALUES ('bad-attempt', '', 'x', 'Budi', '1', 'X', 'now')",
+            &[],
+        )
+        .await
+        .is_err());
+    assert!(store
+        .execute(
+            "INSERT INTO logs (id, kind, reason, student_name, nisn, subject, \
+                               \"timestamp\") \
+             VALUES ('bad-kind', 'note', 'x', 'Budi', '1', 'X', 'now')",
+            &[],
+        )
+        .await
+        .is_err());
+
+    // The rebuild must not weaken append-only integrity or the indexes.
+    assert!(store
+        .execute(
+            "UPDATE logs SET reason = 'changed' WHERE id = 'legacy-null'",
+            &[]
+        )
+        .await
+        .is_err());
+    assert!(store
+        .execute("DELETE FROM logs WHERE id = 'legacy-null'", &[])
+        .await
+        .is_err());
+    for trigger in ["logs_reject_update", "logs_reject_delete"] {
+        let row = store
+            .query_one(
+                "SELECT count(*) AS total FROM sqlite_master \
+                 WHERE type = 'trigger' AND name = ?1",
+                &[SqlValue::Text(trigger.to_owned())],
+            )
+            .await
+            .expect("inspect triggers")
+            .expect("count row");
+        assert_eq!(row.integer("total"), Some(1), "expected trigger {trigger}");
+    }
+    for index in [
+        "idx_logs_created_at_id",
+        "idx_logs_kind_created_at",
+        "idx_logs_attempt_id_created_at",
+    ] {
+        let row = store
+            .query_one(
+                "SELECT count(*) AS total FROM sqlite_master \
+                 WHERE type = 'index' AND name = ?1",
+                &[SqlValue::Text(index.to_owned())],
+            )
+            .await
+            .expect("inspect indexes")
+            .expect("count row");
+        assert_eq!(row.integer("total"), Some(1), "expected index {index}");
+    }
 }
 
 #[tokio::test]
@@ -309,6 +468,22 @@ async fn monitoring_revision_migration_is_locally_valid() {
             .expect("count row");
         assert_eq!(row.integer("total"), Some(1), "expected trigger {trigger}");
     }
+}
+
+#[tokio::test]
+async fn nullable_legacy_logs_migration_is_locally_valid() {
+    let migration = &embedded_migrations()[3];
+    let statements =
+        split_statements(migration.sql).expect("the committed nullable-log SQL must split cleanly");
+    assert_eq!(
+        statements.len(),
+        9,
+        "expected table rebuild, copy, drop, rename, three indexes, and two triggers: {statements:#?}"
+    );
+    assert!(statements[0].contains("CREATE TABLE logs_0004_nullable"));
+    assert!(statements[1].contains("INSERT INTO logs_0004_nullable"));
+    assert!(statements[2].contains("DROP TABLE logs"));
+    assert!(statements[3].contains("ALTER TABLE logs_0004_nullable RENAME TO logs"));
 }
 
 #[tokio::test]
@@ -496,6 +671,7 @@ async fn modified_0002_content_with_same_version_is_rejected() {
             sql: "CREATE TABLE rate_limit_buckets (bucket_hash TEXT);\n-- edited after apply\n",
         },
         migrations[2],
+        migrations[3],
     ];
     let error = run_migrations(&store, &edited)
         .await
@@ -523,6 +699,7 @@ async fn modified_0003_content_with_same_version_is_rejected() {
             version: "0003_monitoring_revision",
             sql: "CREATE TABLE monitoring_revision (id INTEGER PRIMARY KEY);\n-- edited after apply\n",
         },
+        migrations[3],
     ];
     let error = run_migrations(&store, &edited)
         .await

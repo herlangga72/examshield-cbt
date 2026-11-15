@@ -546,8 +546,8 @@ async fn audit_logs_are_newest_first_and_map_exact_fields() {
     assert_eq!(newest.subject, "Matematika");
     assert_eq!(newest.violation_type, "Kode buka");
     assert_eq!(newest.total_violations, 0);
-    assert_eq!(newest.kind, "unlock");
-    assert_eq!(newest.attempt_id, "attempt-2");
+    assert_eq!(newest.kind.as_deref(), Some("unlock"));
+    assert_eq!(newest.attempt_id.as_deref(), Some("attempt-2"));
 
     let json = serde_json::to_value(newest).expect("serialize log");
     assert_eq!(json["createdAt"], "2026-11-15T12:00:00.000Z");
@@ -557,6 +557,40 @@ async fn audit_logs_are_newest_first_and_map_exact_fields() {
     assert_eq!(json["attemptId"], "attempt-2");
     // The internal `reason` column is exposed only as violationType.
     assert!(json.get("reason").is_none());
+}
+
+#[tokio::test]
+async fn legacy_logs_without_attempt_or_kind_are_preserved_as_null() {
+    let (_dir, _path, store) = fixture().await;
+    store
+        .execute(
+            "INSERT INTO logs (\
+                 id, reason, total_violations, student_name, nisn, subject, \
+                 \"timestamp\", created_at\
+             ) VALUES (\
+                 'log-legacy', 'Pindah tab', 3, 'Budi', '0099999999', \
+                 'Informatika', '15/11/2026, 08.00.00', \
+                 '2026-11-15T08:00:00.000Z'\
+             )",
+            &[],
+        )
+        .await
+        .expect("seed a legacy audit row without identifiers");
+
+    let repository = AuditRepository::new(store);
+    let page = repository.list_page(None).await.expect("list logs");
+    assert_eq!(page.logs.len(), 1);
+    let log = &page.logs[0];
+    assert_eq!(log.kind, None);
+    assert_eq!(log.attempt_id, None);
+    assert_eq!(log.violation_type, "Pindah tab");
+    assert_eq!(log.student_name, "Budi");
+    assert_eq!(log.total_violations, 3);
+
+    let json = serde_json::to_value(log).expect("serialize legacy log");
+    assert!(json["kind"].is_null());
+    assert!(json["attemptId"].is_null());
+    assert_eq!(json["violationType"], "Pindah tab");
 }
 
 #[tokio::test]
@@ -692,7 +726,10 @@ async fn audit_subject_values_are_parameterized_and_preserved() {
 
     let page = repository.list_page(Some("10")).await.expect("list logs");
     assert_eq!(page.logs.len(), 1);
-    assert_eq!(page.logs[0].attempt_id, "attempt'); DROP TABLE logs; --");
+    assert_eq!(
+        page.logs[0].attempt_id.as_deref(),
+        Some("attempt'); DROP TABLE logs; --")
+    );
     assert_eq!(page.logs[0].student_name, "Nama 'Siswa'");
     assert_eq!(page.logs[0].violation_type, "Nilai 'kutip' & -- komentar");
 

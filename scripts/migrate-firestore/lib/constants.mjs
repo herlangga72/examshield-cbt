@@ -34,7 +34,12 @@ export const ARGON2ID_PHC =
 export const APPLY_CONFIRMATION = 'APPLY_OFFLINE_REHEARSAL';
 
 /** Highest reviewed target migration file. */
-export const TARGET_MIGRATIONS = ['0001_initial.sql', '0002_rate_limits.sql', '0003_monitoring_revision.sql'];
+export const TARGET_MIGRATIONS = [
+	'0001_initial.sql',
+	'0002_rate_limits.sql',
+	'0003_monitoring_revision.sql',
+	'0004_nullable_legacy_logs.sql'
+];
 
 /** Known top-level snapshot keys. */
 export const TOP_LEVEL_KEYS = new Set([

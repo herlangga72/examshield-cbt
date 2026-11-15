@@ -561,3 +561,36 @@ test('violations load memakai batas aman saat endpoint gagal', async () => {
 		}
 	});
 });
+
+test('violations load mempertahankan kind dan attemptId lama sebagai null', async () => {
+	const legacy = {
+		id: 'log_legacy',
+		createdAt: '2026-11-15T00:00:00.000Z',
+		timestamp: '15/11/2026 07.00.00',
+		studentName: 'Siswa Lama',
+		nisn: '0002',
+		subject: 'Informatika',
+		violationType: 'Pindah tab',
+		totalViolations: 2
+	};
+	const { event } = fakeEvent(() =>
+		jsonResponse({ logs: [legacy], logLimit: 500, truncated: false })
+	);
+
+	const data = await violationsLoad(event);
+
+	assert.deepEqual(data.logs, [
+		{
+			id: 'log_legacy',
+			createdAt: '2026-11-15T00:00:00.000Z',
+			timestamp: '15/11/2026 07.00.00',
+			studentName: 'Siswa Lama',
+			nisn: '0002',
+			subject: 'Informatika',
+			violationType: 'Pindah tab',
+			totalViolations: 2,
+			kind: null,
+			attemptId: null
+		}
+	]);
+});

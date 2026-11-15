@@ -5,7 +5,7 @@ function asString(value) {
 
 /** @param {unknown} value */
 function asNullableString(value) {
-	return typeof value === 'string' ? value : null;
+	return typeof value === 'string' && value !== '' ? value : null;
 }
 
 /** @param {unknown} value */
@@ -83,7 +83,9 @@ function toRecentLog(value) {
 	if (typeof log.id !== 'string' || log.id === '') return null;
 	return {
 		id: log.id,
-		kind: asString(log.kind),
+		// Legacy dashboard logs may predate `kind`; keep absence as null so the
+		// renderer's explicit fallback applies instead of fabricating a kind.
+		kind: asNullableString(log.kind),
 		studentName: asString(log.studentName),
 		nisn: asString(log.nisn),
 		subject: asString(log.subject),
@@ -135,7 +137,7 @@ function toDashboard(value) {
 /**
  * @typedef {{ id:string, examId:string, subject:string, studentName:string, nisn:string, status:string, deadline:number, remainingSeconds:number, strikes:number, violations:number, endedAt:string|null }} DashboardAttempt
  * @typedef {{ examId:string, subject:string, startTime:string, endTime:string, duration:number, state:string }} TodayExam
- * @typedef {{ id:string, kind:string, studentName:string, nisn:string, subject:string, violationType:string, timestamp:string, createdAt:string }} RecentLog
+ * @typedef {{ id:string, kind:string|null, studentName:string, nisn:string, subject:string, violationType:string, timestamp:string, createdAt:string }} RecentLog
  * @typedef {{ stats:{activeCount:number,finishedToday:number,expiredCount:number,violationsToday:number,completionRate:number}, attentionAttempts:DashboardAttempt[], activeAttempts:DashboardAttempt[], examProgress:Array<{examId:string|null,subject:string,date:string|null,startTime:string|null,endTime:string|null,examMissing:boolean,active:number,finished:number,expired:number,total:number,completionRate:number}>, todayExams:TodayExam[], recentLogs:RecentLog[], today:string, serverNow:number }} Dashboard
  * @typedef {{ dashboard: Dashboard, serverNow:number, today:string }} DashboardData
  */
