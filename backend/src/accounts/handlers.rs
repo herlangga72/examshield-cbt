@@ -317,7 +317,7 @@ async fn create(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Err(response) = guard_unsafe(&state, &method, &headers) {
+    if let Some(response) = guard_unsafe(&state, &method, &headers) {
         return response;
     }
     if let Err(response) = authorize(&state, &headers).await {
@@ -351,7 +351,7 @@ async fn update(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Err(response) = guard_unsafe(&state, &method, &headers) {
+    if let Some(response) = guard_unsafe(&state, &method, &headers) {
         return response;
     }
     let actor = match authorize(&state, &headers).await {
@@ -385,7 +385,7 @@ async fn remove(
     method: Method,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(response) = guard_unsafe(&state, &method, &headers) {
+    if let Some(response) = guard_unsafe(&state, &method, &headers) {
         return response;
     }
     let actor = match authorize(&state, &headers).await {
@@ -415,23 +415,20 @@ async fn authorize(state: &AccountsState, headers: &HeaderMap) -> Result<Session
     }
 }
 
-fn guard_unsafe(
-    state: &AccountsState,
-    method: &Method,
-    headers: &HeaderMap,
-) -> Result<(), Response> {
+fn guard_unsafe(state: &AccountsState, method: &Method, headers: &HeaderMap) -> Option<Response> {
     let Some(policy) = &state.csrf else {
-        return Err(csrf_error(CsrfError::NoAllowedOrigins));
+        return Some(csrf_error(CsrfError::NoAllowedOrigins));
     };
     let origin = header_str(headers, header::ORIGIN);
     let referer = header_str(headers, header::REFERER);
     let sec_fetch_site = header_str(headers, HeaderName::from_static("sec-fetch-site"));
     policy
         .check(method.as_str(), origin, referer, sec_fetch_site)
-        .map_err(csrf_error)
+        .err()
+        .map(csrf_error)
 }
 
-fn header_str<'a>(headers: &'a HeaderMap, name: HeaderName) -> Option<&'a str> {
+fn header_str(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     headers.get(name).and_then(|value| value.to_str().ok())
 }
 
