@@ -48,6 +48,7 @@ use crate::{
     config::Config,
     error::ApiError,
     exams::handlers::{unix_now_ms, ExamApi, SignedSessionAuth},
+    settings::handlers::{SettingsApi, SignedSessionAuth as SettingsSessionAuth},
     storage::{embedded_migrations, migrate::checksum_hex, Store},
 };
 
@@ -251,6 +252,7 @@ struct Services {
     exam_router: Router,
     account_router: Router,
     teacher_router: Router,
+    settings_router: Router,
     csrf: CsrfPolicy,
 }
 
@@ -291,6 +293,13 @@ impl Services {
         let exam_router =
             ExamApi::new(store.clone(), exam_auth, config.google_form_url.clone()).router();
 
+        // Settings, audit logs, and violations share the same signed-session
+        // authority and Store as the other teacher surfaces.
+        let settings_auth =
+            SettingsSessionAuth::new(signer.clone(), Arc::clone(&directory), unix_now_ms);
+        let settings_router =
+            SettingsApi::from_store(store.clone(), settings_auth, csrf.clone()).api_router();
+
         // Exam and teacher handlers share the same account directory bridge and
         // the same process Store, so revocation is identical across surfaces.
         let teacher_auth = SignedSessionTeacherAuth::new(signer, directory, unix_now_ms);
@@ -301,6 +310,7 @@ impl Services {
             exam_router,
             account_router,
             teacher_router,
+            settings_router,
             csrf,
         })
     }
@@ -424,6 +434,7 @@ pub fn build_router(state: AppState) -> Router {
                 services.auth_state.clone(),
             ))
             .merge(services.exam_router.clone())
+            .merge(services.settings_router.clone())
             .layer(middleware::from_fn_with_state(state.clone(), api_client_ip))
             .layer(middleware::from_fn_with_state(state.clone(), api_csrf));
         // These modules own canonical `/api/...` paths and enforce CSRF inside

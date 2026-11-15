@@ -169,6 +169,28 @@ impl Harness {
             .await
             .expect("seed attempt");
     }
+
+    async fn seed_log(&self, id: &str, attempt_id: &str, reason: &str) {
+        self.store
+            .execute(
+                "INSERT INTO logs (\
+                     id, attempt_id, kind, reason, total_violations, student_name, nisn, \
+                     subject, \"timestamp\", created_at\
+                 ) VALUES (?1, ?2, 'violation', ?3, 2, ?4, ?5, ?6, ?7, ?8)",
+                &[
+                    SqlValue::Text(id.to_owned()),
+                    SqlValue::Text(attempt_id.to_owned()),
+                    SqlValue::Text(reason.to_owned()),
+                    SqlValue::Text("Siti Aminah".to_owned()),
+                    SqlValue::Text("0012345678".to_owned()),
+                    SqlValue::Text("Matematika Sintetis".to_owned()),
+                    SqlValue::Text("15/11/2026, 07.00.00".to_owned()),
+                    SqlValue::Text(ISO_CREATED.to_owned()),
+                ],
+            )
+            .await
+            .expect("seed audit log");
+    }
 }
 
 struct Reply {
@@ -1022,4 +1044,236 @@ async fn teacher_attempt_mutations_run_through_the_combined_router() {
     harness.set_active("guru", false).await;
     let revoked = send(&harness.app, extend(&cookie, ALLOWED_ORIGIN)).await;
     assert_eq!(revoked.status, StatusCode::UNAUTHORIZED, "{}", revoked.text);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn settings_audit_and_violations_routes_enforce_roles_and_csrf() {
+    let harness = harness().await;
+    harness.create_account("guru", Role::Teacher).await;
+    harness.create_account("admin", Role::Superadmin).await;
+    harness.seed_log("log-1", "attempt-1", "Pindah tab").await;
+
+    let teacher_login = send(&harness.app, login_request("guru", PASSWORD)).await;
+    let teacher_cookie = teacher_login.cookie();
+    let admin_login = send(&harness.app, login_request("admin", PASSWORD)).await;
+    let admin_cookie = admin_login.cookie();
+
+    // Anonymous reads fail closed with the legacy teacher error.
+    let anonymous = send(
+        &harness.app,
+        request(Method::GET, "/api/settings", &[], None),
+    )
+    .await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(anonymous.body["message"], json!("Akses guru diperlukan."));
+
+    let teacher_settings = send(
+        &harness.app,
+        request(
+            Method::GET,
+            "/api/settings",
+            &[(header::COOKIE.as_str(), &teacher_cookie)],
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(
+        teacher_settings.status,
+        StatusCode::OK,
+        "{}",
+        teacher_settings.text
+    );
+    assert_eq!(
+        teacher_settings.body["settings"]["googleFormUrl"],
+        json!("")
+    );
+    assert_eq!(teacher_settings.body["settings"]["webhookUrl"], json!(""));
+
+    let webhook = "https://script.google.com/macros/s/AKfycb-example/exec";
+    let updated = send(
+        &harness.app,
+        request(
+            Method::POST,
+            "/api/settings",
+            &[
+                (header::COOKIE.as_str(), &teacher_cookie),
+                (header::ORIGIN.as_str(), ALLOWED_ORIGIN),
+            ],
+            Some(json!({ "webhookUrl": webhook })),
+        ),
+    )
+    .await;
+    assert_eq!(updated.status, StatusCode::OK, "{}", updated.text);
+    assert_eq!(updated.body["settings"]["webhookUrl"], json!(webhook));
+
+    // Cross-origin and invalid webhook updates are rejected.
+    let cross_origin = send(
+        &harness.app,
+        request(
+            Method::POST,
+            "/api/settings",
+            &[
+                (header::COOKIE.as_str(), &teacher_cookie),
+                (header::ORIGIN.as_str(), FOREIGN_ORIGIN),
+            ],
+            Some(json!({ "webhookUrl": "https://attacker.example/hook" })),
+        ),
+    )
+    .await;
+    assert_eq!(cross_origin.status, StatusCode::FORBIDDEN);
+    assert_eq!(cross_origin.body["code"], json!("csrf-rejected"));
+
+    let invalid = send(
+        &harness.app,
+        request(
+            Method::POST,
+            "/api/settings",
+            &[
+                (header::COOKIE.as_str(), &teacher_cookie),
+                (header::ORIGIN.as_str(), ALLOWED_ORIGIN),
+            ],
+            Some(json!({ "webhookUrl": "http://script.google.com/macros/s/bad" })),
+        ),
+    )
+    .await;
+    assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+
+    // Teachers cannot read or write admin settings.
+    let teacher_admin_read = send(
+        &harness.app,
+        request(
+            Method::GET,
+            "/api/admin/settings",
+            &[(header::COOKIE.as_str(), &teacher_cookie)],
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(teacher_admin_read.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        teacher_admin_read.body["message"],
+        json!("Akses superadmin diperlukan.")
+    );
+
+    let teacher_admin_write = send(
+        &harness.app,
+        request(
+            Method::POST,
+            "/api/admin/settings",
+            &[
+                (header::COOKIE.as_str(), &teacher_cookie),
+                (header::ORIGIN.as_str(), ALLOWED_ORIGIN),
+            ],
+            Some(json!({ "googleFormUrl": "https://docs.google.com/forms/d/e/x/viewform" })),
+        ),
+    )
+    .await;
+    assert_eq!(teacher_admin_write.status, StatusCode::FORBIDDEN);
+
+    let admin_settings = send(
+        &harness.app,
+        request(
+            Method::GET,
+            "/api/admin/settings",
+            &[(header::COOKIE.as_str(), &admin_cookie)],
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(
+        admin_settings.status,
+        StatusCode::OK,
+        "{}",
+        admin_settings.text
+    );
+    assert_eq!(
+        admin_settings.body["settings"]["webhookUrl"],
+        json!(webhook)
+    );
+
+    let form_url = "https://docs.google.com/forms/d/e/integration/viewform";
+    let admin_updated = send(
+        &harness.app,
+        request(
+            Method::POST,
+            "/api/admin/settings",
+            &[
+                (header::COOKIE.as_str(), &admin_cookie),
+                (header::ORIGIN.as_str(), ALLOWED_ORIGIN),
+            ],
+            Some(json!({ "googleFormUrl": form_url })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        admin_updated.status,
+        StatusCode::OK,
+        "{}",
+        admin_updated.text
+    );
+    assert_eq!(
+        admin_updated.body["settings"]["googleFormUrl"],
+        json!(form_url)
+    );
+    assert!(
+        admin_updated.body["settings"].get("webhookUrl").is_none(),
+        "admin update response must only expose the form URL"
+    );
+
+    // The teacher read observes the shared settings row.
+    let teacher_after = send(
+        &harness.app,
+        request(
+            Method::GET,
+            "/api/settings",
+            &[(header::COOKIE.as_str(), &teacher_cookie)],
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(
+        teacher_after.body["settings"]["googleFormUrl"],
+        json!(form_url)
+    );
+    assert_eq!(teacher_after.body["settings"]["webhookUrl"], json!(webhook));
+
+    // Audit reads are teacher-visible, sanitized, and support the legacy limit.
+    let logs = send(
+        &harness.app,
+        request(
+            Method::GET,
+            "/api/logs?limit=5",
+            &[(header::COOKIE.as_str(), &teacher_cookie)],
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(logs.status, StatusCode::OK, "{}", logs.text);
+    assert_eq!(logs.body["limit"], json!(5));
+    assert_eq!(logs.body["logs"].as_array().expect("logs").len(), 1);
+    assert_eq!(logs.body["logs"][0]["violationType"], json!("Pindah tab"));
+    assert_eq!(logs.body["logs"][0]["studentName"], json!("Siti Aminah"));
+    assert!(logs.body["logs"][0].get("reason").is_none());
+
+    let anonymous_logs = send(&harness.app, request(Method::GET, "/api/logs", &[], None)).await;
+    assert_eq!(anonymous_logs.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        anonymous_logs.body["message"],
+        json!("Akses guru diperlukan.")
+    );
+
+    let violations = send(
+        &harness.app,
+        request(
+            Method::GET,
+            "/api/teacher/violations",
+            &[(header::COOKIE.as_str(), &teacher_cookie)],
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(violations.status, StatusCode::OK, "{}", violations.text);
+    assert_eq!(violations.body["logLimit"], json!(500));
+    assert_eq!(violations.body["truncated"], json!(false));
+    assert_eq!(violations.body["logs"].as_array().expect("logs").len(), 1);
 }
