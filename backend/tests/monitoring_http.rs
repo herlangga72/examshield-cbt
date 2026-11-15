@@ -26,6 +26,9 @@
 #![allow(dead_code)]
 
 pub mod attempts {
+    pub mod model {
+        pub use examshield_backend::attempts::model::*;
+    }
     pub mod teacher_handlers {
         pub use examshield_backend::attempts::teacher_handlers::*;
     }
@@ -51,6 +54,9 @@ pub mod exams {
 pub mod monitoring {
     pub mod cursor {
         pub use examshield_backend::monitoring::cursor::*;
+    }
+    pub mod query {
+        pub use examshield_backend::monitoring::query::*;
     }
     pub mod repository {
         pub use examshield_backend::monitoring::repository::*;
@@ -99,6 +105,7 @@ const NOW_ISO: &str = "2026-11-15T05:00:00.000Z";
 const CREATED_ISO: &str = "2026-11-15T04:00:00.000Z";
 const TIMESTAMP: &str = "2026-11-15T04:00:00.000Z";
 const SINCE: &str = "2026-11-15T03:59:00.000Z";
+const EARLIER_ISO: &str = "2026-11-15T03:00:00.000Z";
 
 fn now_ms() -> i64 {
     parse_utc_iso(NOW_ISO).expect("fixed test clock")
@@ -693,6 +700,214 @@ async fn a_consistency_gap_never_returns_a_next_watermark() {
     assert_eq!(body["gap"]["reason"], "watermark-in-future");
     assert!(body.get("nextSince").is_none(), "a gap must not advance");
     assert!(body.get("nextCursor").is_none());
+}
+
+// ---------------------------------------------------------------------------
+// Monotonic revision feed
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn revision_delta_delivers_a_regressed_wall_clock_update_over_http() {
+    let fixture = Fixture::new().await;
+    fixture
+        .insert_attempt(SeedAttempt::new(
+            "regressed-http",
+            "active",
+            now_ms() + 3_600_000,
+        ))
+        .await;
+    let server = TestServer::spawn(fixture.app()).await;
+    let cookie = fixture.cookie();
+
+    let snapshot = server
+        .get("/api/attempts?revisionFull=1&status=active", Some(&cookie))
+        .await;
+    assert_eq!(snapshot.status, 200);
+    let snapshot = snapshot.json();
+    assert_eq!(snapshot["mode"], "full");
+    assert_eq!(snapshot["nextRevision"], 1);
+    assert!(snapshot.get("nextSince").is_none());
+    assert_eq!(snapshot["attempts"].as_array().map(Vec::len), Some(1));
+
+    // The host clock moves backwards before the next accepted mutation.
+    fixture
+        .store
+        .execute(
+            "UPDATE attempts SET violations = 4, updated_at = ? WHERE id = 'regressed-http'",
+            &[SqlValue::Text(EARLIER_ISO.to_owned())],
+        )
+        .await
+        .expect("regressed update");
+
+    // The legacy wall-clock feed cannot see a clock that moved backwards.
+    let legacy = server
+        .get(
+            &format!(
+                "/api/attempts?since={}&status=active",
+                url_encode(TIMESTAMP)
+            ),
+            Some(&cookie),
+        )
+        .await;
+    assert_eq!(legacy.status, 200);
+    assert!(
+        legacy.json()["attempts"]
+            .as_array()
+            .expect("attempts")
+            .is_empty(),
+        "the legacy delta must retain its documented limitation"
+    );
+
+    let delta = server
+        .get("/api/attempts?revision=1&status=active", Some(&cookie))
+        .await;
+    assert_eq!(delta.status, 200);
+    let delta = delta.json();
+    assert_eq!(delta["mode"], "delta");
+    assert_eq!(delta["nextRevision"], 2);
+    assert!(delta.get("nextSince").is_none());
+    let attempts = delta["attempts"].as_array().expect("attempts");
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0]["id"], "regressed-http");
+    assert_eq!(attempts[0]["violations"], 4);
+    assert_eq!(attempts[0]["updatedAt"], EARLIER_ISO);
+}
+
+#[tokio::test]
+async fn revision_snapshot_pages_without_a_watermark_until_the_bound_is_drained() {
+    let fixture = Fixture::new().await;
+    for index in 0..12 {
+        fixture
+            .insert_attempt(SeedAttempt::new(
+                format!("revision-page-{index:02}"),
+                "active",
+                now_ms() + 3_600_000 + index,
+            ))
+            .await;
+    }
+    let server = TestServer::spawn(fixture.app()).await;
+    let cookie = fixture.cookie();
+
+    let mut path = "/api/attempts?revisionFull=1&limit=5&status=active".to_owned();
+    let mut ids = Vec::new();
+    let mut pages = 0;
+    loop {
+        pages += 1;
+        assert!(pages <= 10, "revision pagination did not terminate");
+        let response = server.get(&path, Some(&cookie)).await;
+        assert_eq!(response.status, 200, "page {pages}");
+        let body = response.json();
+        for attempt in body["attempts"].as_array().expect("attempts") {
+            ids.push(attempt["id"].as_str().expect("id").to_owned());
+        }
+        match body.get("nextCursor").and_then(Value::as_str) {
+            Some(cursor) => {
+                assert!(
+                    body.get("nextRevision").is_none(),
+                    "an incomplete revision page must not advance the watermark"
+                );
+                path = format!("/api/attempts?cursor={}", url_encode(cursor));
+            }
+            None => {
+                assert!(body.get("gap").is_none());
+                assert_eq!(body["nextRevision"], 12);
+                break;
+            }
+        }
+    }
+
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 12);
+    assert!(pages >= 3);
+}
+
+#[tokio::test]
+async fn revision_delta_reports_finished_rows_and_attempt_deletion_is_rejected() {
+    let fixture = Fixture::new().await;
+    fixture
+        .insert_attempt(SeedAttempt::new(
+            "removable",
+            "active",
+            now_ms() + 3_600_000,
+        ))
+        .await;
+    let server = TestServer::spawn(fixture.app()).await;
+    let cookie = fixture.cookie();
+
+    let snapshot = server
+        .get("/api/attempts?revisionFull=1&status=active", Some(&cookie))
+        .await;
+    assert_eq!(snapshot.status, 200);
+    assert_eq!(snapshot.json()["nextRevision"], 1);
+
+    fixture
+        .store
+        .execute(
+            "UPDATE attempts SET status = 'finished', ended_at = ?, exit_reason = 'Selesai', \
+             updated_at = ? WHERE id = 'removable'",
+            &[
+                SqlValue::Text(EARLIER_ISO.to_owned()),
+                SqlValue::Text(EARLIER_ISO.to_owned()),
+            ],
+        )
+        .await
+        .expect("finish attempt");
+
+    let delta = server.get("/api/attempts?revision=1", Some(&cookie)).await;
+    assert_eq!(delta.status, 200);
+    let delta = delta.json();
+    assert_eq!(delta["nextRevision"], 2);
+    let attempts = delta["attempts"].as_array().expect("attempts");
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0]["id"], "removable");
+    assert_eq!(attempts[0]["status"], "finished");
+    assert_eq!(attempts[0]["endedAt"], EARLIER_ISO);
+
+    // A hard delete would remove the row without a revision tombstone, so the
+    // migration rejects it. Clients therefore see a terminal status instead.
+    let deleted = fixture
+        .store
+        .execute(
+            "DELETE FROM attempts WHERE id = 'removable'",
+            &[SqlValue::Text("removable".to_owned())],
+        )
+        .await;
+    assert!(deleted.is_err(), "attempt deletion must be rejected");
+
+    let after = server.get("/api/attempts?revision=2", Some(&cookie)).await;
+    assert_eq!(after.status, 200);
+    let after = after.json();
+    assert!(after["attempts"].as_array().expect("attempts").is_empty());
+    assert_eq!(after["nextRevision"], 2);
+}
+
+#[tokio::test]
+async fn revision_parameters_are_validated_before_serving() {
+    let fixture = Fixture::new().await;
+    let server = TestServer::spawn(fixture.app()).await;
+    let cookie = fixture.cookie();
+
+    for path in [
+        "/api/attempts?revision=-1",
+        "/api/attempts?revision=abc",
+        "/api/attempts?revisionFull=maybe",
+        "/api/attempts?revisionFull=1&revision=1",
+    ] {
+        let response = server.get(path, Some(&cookie)).await;
+        assert_eq!(response.status, 400, "{path}");
+        assert_eq!(
+            response.json()["message"],
+            "Parameter revision harus berupa angka non-negatif.",
+            "{path}"
+        );
+    }
+
+    let response = server
+        .get("/api/attempts?revisionFull=1&status=open", Some(&cookie))
+        .await;
+    assert_eq!(response.status, 400);
+    assert_eq!(response.json()["message"], "Parameter status tidak valid.");
 }
 
 // ---------------------------------------------------------------------------

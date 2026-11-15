@@ -24,15 +24,8 @@
 
 pub use examshield_backend::{attempts, storage};
 
-// Only the transport-free monitoring submodules are needed here. Including the
-// complete `monitoring/mod.rs` would also compile the HTTP handlers, which are
-// wired separately.
-#[path = "support/monitoring_shim.rs"]
-mod monitoring;
-
-#[path = "../src/monitoring/query.rs"]
-#[allow(dead_code)]
-mod query;
+use examshield_backend::monitoring;
+use examshield_backend::monitoring::query;
 
 use std::path::{Path, PathBuf};
 
@@ -43,7 +36,7 @@ use monitoring::repository::{
 use monitoring::time::parse_utc_iso;
 use query::{RevisionRepository, RevisionRequest};
 use storage::{
-    migrate::{embedded_migrations, run_migrations, split_statements, Migration},
+    migrate::{embedded_migrations, run_migrations, split_statements},
     run_embedded_migrations, SqlValue, Store,
 };
 use tempfile::TempDir;
@@ -63,9 +56,6 @@ fn database_path(dir: &TempDir) -> PathBuf {
 
 async fn migrated_store(path: &Path) -> Store {
     let store = store_with_embedded_migrations_only(path).await;
-    // The migration registry is owned by a separate integration step, so this
-    // test applies the reviewed 0003 SQL exactly as the runner will.
-    apply_revision_migration(&store).await;
     store
 }
 
@@ -79,13 +69,15 @@ async fn store_with_embedded_migrations_only(path: &Path) -> Store {
     store
 }
 
-async fn apply_revision_migration(store: &Store) {
-    for statement in split_statements(query::SCHEMA_SQL).expect("split revision migration") {
-        store
-            .execute(&statement, &[])
-            .await
-            .expect("apply revision migration");
-    }
+async fn pre_revision_store(path: &Path) -> Store {
+    let store = Store::open_local(path)
+        .await
+        .expect("open isolated local database");
+    let migrations = embedded_migrations();
+    run_migrations(&store, &migrations[..2])
+        .await
+        .expect("apply migrations through 0002");
+    store
 }
 
 async fn insert_attempt(store: &Store, id: &str, updated_at: &str, deadline: i64, violations: i64) {
@@ -535,7 +527,7 @@ async fn the_migration_assigns_a_strictly_increasing_revision_to_every_write() {
 #[tokio::test]
 async fn an_existing_database_upgrades_without_losing_rows_or_future_changes() {
     let dir = TempDir::new().expect("temp dir");
-    let store = store_with_embedded_migrations_only(&database_path(&dir)).await;
+    let store = pre_revision_store(&database_path(&dir)).await;
 
     // Rows written by the pre-revision code.
     for index in 0..3 {
@@ -549,7 +541,13 @@ async fn an_existing_database_upgrades_without_losing_rows_or_future_changes() {
         .await;
     }
 
-    apply_revision_migration(&store).await;
+    let report = run_migrations(&store, embedded_migrations())
+        .await
+        .expect("apply 0003 on top of existing rows");
+    assert_eq!(
+        report.applied.last().map(String::as_str),
+        Some(query::SCHEMA_VERSION)
+    );
     for index in 0..3 {
         assert_eq!(revision_of(&store, &format!("legacy-{index}")).await, 0);
     }
@@ -583,15 +581,9 @@ async fn the_real_migration_runner_applies_the_revision_migration() {
         .await
         .expect("open isolated local database");
 
-    let mut migrations = embedded_migrations().to_vec();
-    migrations.push(Migration {
-        version: query::SCHEMA_VERSION,
-        sql: query::SCHEMA_SQL,
-    });
-
-    let report = run_migrations(&store, &migrations)
+    let report = run_migrations(&store, embedded_migrations())
         .await
-        .expect("apply migration set including 0003");
+        .expect("apply embedded migration set including 0003");
     assert_eq!(
         report.applied.last().map(String::as_str),
         Some(query::SCHEMA_VERSION)

@@ -55,6 +55,17 @@ pub const SCHEMA_VERSION: &str = "0003_monitoring_revision";
 /// Reviewed SQL applied by the migration runner after `0002_rate_limits`.
 pub const SCHEMA_SQL: &str = include_str!("../../migrations/0003_monitoring_revision.sql");
 
+/// Returns whether an opaque `cursor` token belongs to the revision feed.
+///
+/// The legacy [`crate::monitoring::cursor::SnapshotCursor`] and revision cursor
+/// have different JSON shapes, so the monitoring handler can route an additive
+/// `cursor` continuation without adding a second cursor parameter. A malformed
+/// token returns `false` and is rejected by whichever decoder the handler
+/// chooses.
+pub fn is_revision_cursor(token: &str) -> bool {
+    RevisionCursor::decode(token).is_ok()
+}
+
 const CURSOR_VERSION: u8 = 1;
 const MAX_TOKEN_LENGTH: usize = 4_096;
 const MAX_ID_LENGTH: usize = 128;

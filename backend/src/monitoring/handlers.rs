@@ -85,6 +85,7 @@ use crate::{
         time::ExamSchedule,
     },
     monitoring::{
+        query::{is_revision_cursor, RevisionRepository, RevisionRequest},
         repository::{
             DashboardCounts, GapReason, MonitoringAttempt, MonitoringError, MonitoringLog,
             MonitoringRepository, PageCompletion, PageMode, TeacherAttemptsRequest,
@@ -159,6 +160,11 @@ struct AttemptsQuery {
     since: Option<String>,
     limit: Option<String>,
     cursor: Option<String>,
+    /// Additive revision delta watermark from a completed revision page.
+    revision: Option<String>,
+    /// Additive selector for a fresh revision-ordered snapshot.
+    #[serde(rename = "revisionFull")]
+    revision_full: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -170,6 +176,7 @@ struct LimitQuery {
 enum QueryError {
     Limit,
     Status,
+    Revision,
 }
 
 impl QueryError {
@@ -177,6 +184,7 @@ impl QueryError {
         match self {
             Self::Limit => "Parameter limit harus berupa angka antara 1 dan 500.",
             Self::Status => "Parameter status tidak valid.",
+            Self::Revision => "Parameter revision harus berupa angka non-negatif.",
         }
     }
 }
@@ -218,6 +226,33 @@ fn parse_status(raw: Option<&str>) -> Result<Option<String>, QueryError> {
     }
 }
 
+/// Parses the additive revision delta watermark.
+fn parse_revision(raw: Option<&str>) -> Result<Option<i64>, QueryError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let value = raw.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    value
+        .parse::<i64>()
+        .ok()
+        .filter(|revision| *revision >= 0)
+        .map(Some)
+        .ok_or(QueryError::Revision)
+}
+
+/// Parses the additive `revisionFull` snapshot selector.
+fn parse_revision_full(raw: Option<&str>) -> Result<bool, QueryError> {
+    match raw.map(str::trim) {
+        None => Ok(false),
+        Some("1" | "true" | "full") => Ok(true),
+        Some("0" | "false" | "") => Ok(false),
+        Some(_) => Err(QueryError::Revision),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Handlers
 // ---------------------------------------------------------------------------
@@ -244,6 +279,65 @@ where
         Ok(status) => status,
         Err(error) => return query_error(error, "attempts", started),
     };
+    let revision = match parse_revision(query.revision.as_deref()) {
+        Ok(revision) => revision,
+        Err(error) => return query_error(error, "attempts", started),
+    };
+    let revision_full = match parse_revision_full(query.revision_full.as_deref()) {
+        Ok(revision_full) => revision_full,
+        Err(error) => return query_error(error, "attempts", started),
+    };
+    if revision_full && revision.is_some() {
+        return query_error(QueryError::Revision, "attempts", started);
+    }
+    let revision_cursor = query.cursor.as_deref().is_some_and(is_revision_cursor);
+    let revision_mode = revision_full || revision.is_some() || revision_cursor;
+    if revision_mode && status.as_deref() == Some("open") {
+        return query_error(QueryError::Status, "attempts", started);
+    }
+
+    // Additive revision mode. Legacy callers that send only `since`/`cursor`
+    // keep the wall-clock path below.
+    if revision_mode {
+        let request = match (&query.cursor, revision_full, revision) {
+            (Some(cursor), _, _) => RevisionRequest::full(now_ms).with_cursor(cursor.clone()),
+            (None, true, _) => RevisionRequest::full(now_ms),
+            (None, false, Some(revision)) => RevisionRequest::delta(revision, now_ms),
+            (None, false, None) => {
+                return query_error(QueryError::Revision, "attempts", started);
+            }
+        };
+        let request = match limit {
+            Some(limit) => request.with_limit(limit),
+            None => request,
+        };
+        let request = match status.as_deref() {
+            Some(status) => request.with_status(status),
+            None => request,
+        };
+
+        let repository = RevisionRepository::new(api.store.clone());
+        let page = match repository.revision_page(request).await {
+            Ok(page) => page,
+            Err(error) => return monitoring_error(error, "attempts", started),
+        };
+        let (next_revision, gap) = match page.completion {
+            PageCompletion::Complete => (page.next_revision, None),
+            PageCompletion::More => (None, None),
+            PageCompletion::Gap(reason) => (None, Some(GapBody::from(reason))),
+        };
+
+        let body = AttemptsResponse {
+            attempts: page.attempts,
+            server_now: page.server_now,
+            mode: page.mode,
+            next_since: None,
+            next_revision,
+            next_cursor: page.next_cursor,
+            gap,
+        };
+        return json_response(StatusCode::OK, &body, "attempts", started);
+    }
 
     let request = TeacherAttemptsRequest {
         status,
@@ -270,6 +364,7 @@ where
         server_now: page.server_now,
         mode: page.mode,
         next_since,
+        next_revision: None,
         next_cursor: page.next_cursor,
         gap,
     };
@@ -444,6 +539,8 @@ struct AttemptsResponse {
     mode: PageMode,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_since: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_revision: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_cursor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
