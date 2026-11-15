@@ -1,3 +1,4 @@
-// This application is server-side rendered. Hooks, load functions, and
-// +page.server.js all run on the server before HTML is sent to the browser.
-export const ssr = true;
+// The app is built as a client-rendered SPA by adapter-static. All loads run
+// in the browser against the same-origin Rust API. Keep SSR off so no server
+// load or server-only module is required at runtime.
+export const ssr = false;

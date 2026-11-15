@@ -1,5 +1,5 @@
 import { clearSessionCookie, resolveSession } from '#lib/server/auth.js';
-import { dev } from '$app/env';
+import { building, dev } from '$app/env';
 
 const CONTENT_SECURITY_POLICY = [
 	"default-src 'self' blob:",
@@ -20,7 +20,9 @@ let configChecked = false;
 
 function assertProductionConfig() {
 	if (configChecked) return;
-	if (!dev) {
+	// The static build only generates the SPA fallback shell. Runtime secrets
+	// live in the Rust service, so there is no production config to check here.
+	if (!dev && !building) {
 		const missing = [];
 		if (!process.env.SESSION_SECRET) missing.push('SESSION_SECRET');
 		if (!process.env.EXIT_PIN) missing.push('EXIT_PIN');
