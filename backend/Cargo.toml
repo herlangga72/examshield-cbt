@@ -8,6 +8,10 @@ description = "ExamShield Rust API and SPA host (Task B1 shell)"
 
 [dependencies]
 axum = "0.8"
+libsql = { version = "=0.10.0", default-features = false, features = [
+    "remote",
+    "tls",
+] }
 mime_guess = "2"
 percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }
@@ -32,8 +36,16 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
+examshield-backend = { path = ".", features = ["test-local"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 http-body-util = "0.1"
 tempfile = "3"
+
+[features]
+default = []
+# Local libSQL/SQLite backend for compatibility tests only. Never enable this
+# in a production image: production storage is remote Turso.
+test-local = ["libsql/core"]
 
 [lints.rust]
 unsafe_code = "forbid"
