@@ -1,10 +1,6 @@
 # Turso Rust client and transaction spike
 
-Status: **Task B2 locally verified; hosted Turso gate BLOCKED.**
-The adapter scaffold and local compatibility suite pass. The real Singapore
-Turso endpoint, TLS, hosted transaction semantics, and concurrent-writer
-behavior have **not** been verified because no test database URL/token were
-present in the environment. Production readiness is not claimed.
+Status: **Local and hosted Singapore transaction spikes passed.** Production readiness is not claimed: container, application-level race, and deployment gates remain.
 
 Date: 2026-11-15
 Owner: Task B2 (`backend/src/storage/**`, `backend/tests/turso_compat.rs`)
@@ -13,8 +9,7 @@ Owner: Task B2 (`backend/src/storage/**`, `backend/tests/turso_compat.rs`)
 
 - Crate: official [`libsql`](https://crates.io/crates/libsql) Rust client,
   pinned exactly to `0.10.0` in `backend/Cargo.toml` and `backend/Cargo.lock`.
-  This pin is provisional: the selection is final only after the hosted spike
-  below passes against the Singapore test database.
+  The hosted compatibility spike subsequently passed against the Singapore test database.
 - Features: `default-features = false`, `remote`, `tls`. The remote client uses
   the Hrana protocol over HTTPS and rustls. No OpenSSL, no C SQLite, and no
   local replica in a production build.
@@ -49,8 +44,8 @@ Owner: Task B2 (`backend/src/storage/**`, `backend/tests/turso_compat.rs`)
 
 ### Transaction and retry semantics reviewed
 
-Source inspection of `libsql` 0.10.0 establishes the intended behavior; only
-the local backend has actually been exercised:
+Source inspection of `libsql` 0.10.0 establishes the intended behavior; both
+local and hosted suites have now exercised the transaction cases:
 
 - Remote `transaction_with_behavior` sends `BEGIN DEFERRED|IMMEDIATE|EXCLUSIVE`
   on a dedicated Hrana stream; `commit`/`rollback` finalize that stream.
@@ -93,7 +88,7 @@ The ignored test is the hosted spike.
 | Failed multi-statement transaction leaves no partial insert | Pass (local) |
 | Dropping an uncommitted transaction rolls back | Pass (local) |
 | Unsafe cleanup identifiers rejected | Pass |
-| Remote endpoint, TLS, hosted transaction and concurrent-writer behavior | **Blocked / unverified** |
+| Remote endpoint, TLS, hosted transaction and concurrent-writer behavior | Pass (Singapore test database) |
 
 The full ordinary suite (Task B1 health/routing plus storage unit tests and the
 local compatibility suite) also passes with no remote credentials.
@@ -103,7 +98,11 @@ The release dependency directory contains `libsql`, `libsql_hrana`, and
 `libsql_sqlite3_parser`, but not `libsql-sys` or local SQLite, confirming that
 the test-only local backend is not part of the production build.
 
-## Hosted Turso gate: blocked
+## Hosted Turso gate: passed
+
+On 2026-11-15 the opt-in remote spike passed against the designated Singapore test database in 4.83 seconds. The test reported successful cleanup of its uniquely named table. The runner supplied test credentials privately from the local environment file, confirmed the test name and Singapore region, and did not print credentials. This is not an end-to-end performance benchmark.
+
+### Initial blocked attempt (historical)
 
 No `TURSO_TEST_DATABASE_URL`, `TURSO_TEST_AUTH_TOKEN`, or
 `TURSO_TEST_CONFIRM_SINGAPORE` were present in the process environment. The
@@ -143,8 +142,7 @@ Safety properties of the remote test:
 - No URL, token, row value, or driver message is printed. Only pass/fail and
   elapsed time are reported.
 
-Once credentials exist, the remote test must prove all of the following before
-Task B2 can be considered complete:
+The following checks were subsequently exercised by the successful hosted spike:
 
 1. Connect and TLS to the actual Singapore endpoint.
 2. Parameterized insert and indexed read.
@@ -161,8 +159,7 @@ and do not fall back to Firestore or a local production database.
 
 ## Remaining gates and follow-ups
 
-- Run the hosted spike against the confirmed Singapore **test** database and
-  record its timing and result here.
+- Repeat the hosted spike in the final container environment as part of staging validation.
 - Verify the same client/configuration inside the final container image
   (`docker build` and endpoint access from the container), not only on the host.
 - Verify retry and connection lifecycle behavior for the chosen Cloud Run
