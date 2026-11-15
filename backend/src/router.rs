@@ -61,6 +61,7 @@ use crate::{
     rate_limit::SharedRateLimiter,
     settings::handlers::{SettingsApi, SignedSessionAuth as SettingsSessionAuth},
     storage::{embedded_migrations, migrate::checksum_hex, Store},
+    webhook::{HttpsWebhookTransport, WebhookDispatcher},
 };
 use monitoring_handlers::MonitoringApi;
 
@@ -338,16 +339,33 @@ impl Services {
             .ok_or(StateError::MissingExitPin)?
             .expose_secret()
             .to_owned();
+
+        // Best-effort webhook delivery. If the TLS client cannot load native
+        // roots, keep the API available but log that delivery is disabled.
+        let webhook_dispatcher = match HttpsWebhookTransport::production() {
+            Ok(transport) => Some(Arc::new(WebhookDispatcher::from_store(
+                store.clone(),
+                transport,
+            ))),
+            Err(_) => {
+                tracing::warn!("webhook transport unavailable; delivery disabled");
+                None
+            }
+        };
+
         let student_state = StudentState::new(store.clone())
             .with_exit_pin(exit_pin)
-            .with_global_form_url(config.google_form_url.clone());
+            .with_global_form_url(config.google_form_url.clone())
+            .with_optional_webhook_dispatcher(webhook_dispatcher.clone());
         let student_router = student_routes(student_state);
 
         // Exam and teacher handlers share the same account directory bridge and
         // the same process Store, so revocation is identical across surfaces.
         let teacher_auth =
             SignedSessionTeacherAuth::new(signer.clone(), Arc::clone(&directory), unix_now_ms);
-        let teacher_router = TeacherApi::new(store.clone(), teacher_auth, csrf.clone()).router();
+        let teacher_router = TeacherApi::new(store.clone(), teacher_auth, csrf.clone())
+            .with_optional_webhook_dispatcher(webhook_dispatcher)
+            .router();
 
         // Authenticated page-load reads close the gap between the static SPA
         // loads and the combined Rust API. They share the account repository
