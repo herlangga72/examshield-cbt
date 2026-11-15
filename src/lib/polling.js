@@ -7,13 +7,13 @@
  */
 
 export const POLLING_POLICY = Object.freeze({
-	examActiveMs: 5000,
-	examHiddenMs: 15000,
-	teacherActiveMs: 5000,
-	teacherHiddenMs: 15000,
-	dashboardActiveMs: 15000,
+	examActiveMs: 8000,
+	examHiddenMs: 30000,
+	teacherActiveMs: 30000,
+	teacherHiddenMs: 30000,
+	dashboardActiveMs: 30000,
 	dashboardHiddenMs: 60000,
-	maxBackoffMs: 30000,
+	maxBackoffMs: 60000,
 	jitterRatio: 0.2
 });
 
@@ -29,7 +29,10 @@ function clamp(value, min, max) {
 export function jitteredDelay(baseMs, random = Math.random()) {
 	const ratio = clamp(Number(random) || 0, 0, 0.999999);
 	const factor = 1 + (ratio * 2 - 1) * POLLING_POLICY.jitterRatio;
-	return Math.max(0, Math.round(baseMs * factor));
+	// Keep the upper bound strictly below +20% even when rounding would land
+	// exactly on it, so callers can rely on the documented jitter ceiling.
+	const upperBound = Math.max(0, Math.ceil(baseMs * (1 + POLLING_POLICY.jitterRatio)) - 1);
+	return Math.min(upperBound, Math.max(0, Math.round(baseMs * factor)));
 }
 
 /**
@@ -54,8 +57,15 @@ export function nextPollDelay({
 }) {
 	const base = hidden ? hiddenMs : activeMs;
 	const retries = Math.max(0, Math.floor(Number(failures) || 0));
-	const backoff = retries > 0 ? Math.min(maxBackoffMs, base * 2 ** Math.min(retries, 4)) : base;
-	return Math.min(maxBackoffMs, jitteredDelay(backoff, random));
+
+	// A healthy poll is never clamped by the retry cap. That keeps the hidden
+	// dashboard at its configured 60 s instead of collapsing to the cap.
+	if (retries === 0) return jitteredDelay(base, random);
+
+	// Failed polls back off exponentially, are bounded by the cap, and never
+	// become faster than the normal interval for the current visibility.
+	const backoff = Math.max(base, Math.min(maxBackoffMs, base * 2 ** Math.min(retries, 4)));
+	return Math.max(base, Math.min(maxBackoffMs, jitteredDelay(backoff, random)));
 }
 
 /**
