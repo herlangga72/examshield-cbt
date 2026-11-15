@@ -147,32 +147,28 @@ test('layout menolak payload sesi yang tidak valid sebagai tamu', async () => {
 	}
 });
 
-test('layout mempertahankan perilaku backend lama saat GET /api/session belum ada', async () => {
-	const legacyTeacher = fakeEvent((url) => {
-		if (url === '/api/session') return jsonResponse({ message: 'Not found' }, 404);
-		if (url === '/api/settings') return jsonResponse({ settings: {} });
-		return jsonResponse({ message: 'Not found' }, 404);
-	});
+test('layout gagal tertutup saat GET /api/session tidak tersedia tanpa percobaan fallback', async () => {
+	const originalWarn = console.warn;
+	console.warn = () => {};
+	try {
+		for (const status of [404, 500]) {
+			const { calls, event } = fakeEvent(() =>
+				jsonResponse({ message: 'Not found' }, status)
+			);
 
-	const data = await layoutLoad(legacyTeacher.event);
-
-	assert.deepEqual(
-		legacyTeacher.calls.map((call) => call.url),
-		['/api/session', '/api/settings']
-	);
-	assert.equal(data.loginScreen, false);
-	assert.equal(data.user?.role, 'teacher');
-
-	const legacyGuest = fakeEvent((url) => {
-		if (url === '/api/session') return jsonResponse({ message: 'Not found' }, 404);
-		return jsonResponse({ message: 'Akses guru diperlukan.' }, 401);
-	});
-
-	await expectRedirect(
-		layoutLoad(legacyGuest.event),
-		303,
-		'/teacher/login?next=%2Fteacher'
-	);
+			await expectRedirect(
+				layoutLoad(event),
+				303,
+				'/teacher/login?next=%2Fteacher'
+			);
+			assert.deepEqual(
+				calls.map((call) => call.url),
+				['/api/session']
+			);
+		}
+	} finally {
+		console.warn = originalWarn;
+	}
 });
 
 test('layout memperlakukan kegagalan jaringan sebagai tamu yang aman', async () => {

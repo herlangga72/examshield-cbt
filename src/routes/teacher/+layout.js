@@ -20,30 +20,6 @@ function toSessionUser(value) {
 }
 
 /**
- * Legacy compatibility: the pre-Rust backend does not implement
- * `GET /api/session` yet. The old server load used `locals.teacher`, which a
- * browser cannot read, so probe a teacher-only read endpoint to preserve the
- * authenticated/unauthenticated split instead of looping teachers back to the
- * login screen. The legacy backend cannot expose the account identity through
- * the cookie, so the shell shows a compatibility placeholder until the Rust
- * session endpoint ships. Remove this fallback once it is no longer needed.
- * @param {typeof fetch} fetch
- * @returns {Promise<{ id:string, username:string, role:string } | null>}
- */
-async function legacyTeacherSession(fetch) {
-	try {
-		const response = await fetch('/api/settings', {
-			method: 'GET',
-			headers: { accept: 'application/json' }
-		});
-		if (response.ok) return { id: 'legacy', username: 'guru', role: 'teacher' };
-	} catch {
-		console.warn('[examshield] Sesi guru tidak dapat diperiksa pada backend lama (jaringan).');
-	}
-	return null;
-}
-
-/**
  * Resolve the current teacher session from the same-origin API. Network and
  * non-auth failures are treated as anonymous so the guard fails closed.
  * @param {typeof fetch} fetch
@@ -60,8 +36,6 @@ async function fetchSession(fetch) {
 			const payload = await response.json().catch(() => null);
 			return toSessionUser(payload?.user);
 		}
-
-		if (response.status === 404) return legacyTeacherSession(fetch);
 
 		console.warn(`[examshield] Sesi guru tidak dapat dimuat (HTTP ${response.status}).`);
 		return null;
