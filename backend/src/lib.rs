@@ -1,0 +1,14 @@
+//! ExamShield Rust backend library.
+//!
+//! Task B1 provides the health probes, JSON API namespace placeholder, and
+//! static SPA routing shell. Storage, auth, and domain modules follow.
+
+#![forbid(unsafe_code)]
+
+pub mod config;
+pub mod error;
+pub mod router;
+
+pub use config::Config;
+pub use error::ApiError;
+pub use router::{build_router, AppState, Readiness, StaticFiles};
