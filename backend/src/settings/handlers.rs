@@ -476,8 +476,7 @@ fn check_mutation_csrf<A>(api: &SettingsApi<A>, headers: &HeaderMap) -> Result<(
     let origin = header_str(headers, header::ORIGIN);
     let referer = header_str(headers, header::REFERER);
     let sec_fetch_site = header_str(headers, HeaderName::from_static("sec-fetch-site"));
-    api.csrf
-        .check("POST", origin, referer, sec_fetch_site)
+    api.csrf.check("POST", origin, referer, sec_fetch_site)
 }
 
 fn header_str(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
