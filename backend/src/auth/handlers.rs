@@ -1,0 +1,455 @@
+//! HTTP login/logout/session handlers (Task C1).
+//!
+//! This module owns the three browser-facing auth endpoints:
+//!
+//! - `POST /api/login`
+//! - `POST /api/logout`
+//! - `GET /api/session`
+//!
+//! It is deliberately standalone: [`router`] returns an Axum router with the
+//! full `/api/...` paths and [`api_router`] returns the same routes without the
+//! `/api` prefix for `Router::nest`. State is injected explicitly through
+//! [`AuthState`], so the coordinator can merge this router into the existing
+//! application without this module reading process globals.
+//!
+//! Design notes:
+//!
+//! - The account repository is async while [`crate::auth::AccountDirectory`]
+//!   is synchronous. Rather than block a Tokio worker inside the directory
+//!   trait, login and session resolution call the async repository directly and
+//!   reuse the existing primitives (`password::normalize_username`,
+//!   `password::verify_password`, the dummy-hash path, `SessionSigner::sign` /
+//!   `SessionSigner::verify`, and the cookie builders). The revocation check is
+//!   identical to `SessionSigner::resolve_session`: reload the account, require
+//!   `active`, and require the signed `session_version` to match.
+//! - Login rate limiting is the existing per-instance [`RateLimiter`]. It is a
+//!   compatibility baseline only; a shared multi-instance limiter remains an
+//!   open production gate and is **not** solved here.
+//! - Client addresses come from Axum `ConnectInfo`. Trusted-proxy /
+//!   `X-Forwarded-For` handling remains router/infrastructure work.
+//! - All failures are sanitized: repository and crypto details never reach the
+//!   client, and no response includes the session secret or a password hash.
+
+use std::{
+    fmt,
+    net::SocketAddr,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use axum::{
+    body::Bytes,
+    extract::{rejection::ExtensionRejection, ConnectInfo, State},
+    http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tower_http::set_header::SetResponseHeaderLayer;
+
+use crate::{
+    accounts::AccountRepository,
+    auth::{
+        cookie, csrf::CsrfPolicy, guards, password, rate_limit, rate_limit::RateLimitDecision,
+        rate_limit::RateLimiter, session::SessionSigner, AccountRecord, AuthConfig, AuthError,
+        SessionUser,
+    },
+    error::ApiError,
+};
+
+/// Body expected by `POST /api/login`.
+#[derive(Debug, Deserialize)]
+struct LoginRequest {
+    username: String,
+    password: String,
+}
+
+/// Success body for `POST /api/login`.
+#[derive(Debug, Serialize)]
+struct LoginResponse {
+    ok: bool,
+    user: SessionUser,
+}
+
+/// Success body for `POST /api/logout`.
+#[derive(Debug, Serialize)]
+struct LogoutResponse {
+    ok: bool,
+}
+
+/// Body for `GET /api/session`. `None` serializes as `null`.
+#[derive(Debug, Serialize)]
+struct SessionResponse {
+    user: Option<SessionUser>,
+}
+
+/// Clock abstraction so expiry and revocation tests need no sleeping.
+pub trait Clock: Send + Sync + fmt::Debug {
+    fn now_ms(&self) -> i64;
+}
+
+/// Wall-clock implementation used by production wiring.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now_ms(&self) -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis() as i64)
+            .unwrap_or(0)
+    }
+}
+
+/// Injected dependencies for the auth HTTP handlers.
+#[derive(Clone)]
+pub struct AuthState {
+    repository: AccountRepository,
+    signer: SessionSigner,
+    csrf: CsrfPolicy,
+    cookie_secure: bool,
+    rate_limiter: Arc<RateLimiter>,
+    clock: Arc<dyn Clock>,
+}
+
+impl fmt::Debug for AuthState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Repository internals and the CSRF allowlist are not secret, but the
+        // state deliberately never renders the signing secret. `SessionSigner`
+        // already implements a redacted `Debug`.
+        f.debug_struct("AuthState")
+            .field("repository", &"<account-repository>")
+            .field("signer", &self.signer)
+            .field("csrf", &"<csrf-policy>")
+            .field("cookie_secure", &self.cookie_secure)
+            .field("rate_limiter", &"<rate-limiter>")
+            .field("clock", &"<clock>")
+            .finish()
+    }
+}
+
+impl AuthState {
+    /// Builds state from already-validated auth objects.
+    pub fn new(
+        repository: AccountRepository,
+        signer: SessionSigner,
+        csrf: CsrfPolicy,
+        cookie_secure: bool,
+    ) -> Self {
+        Self {
+            repository,
+            signer,
+            csrf,
+            cookie_secure,
+            rate_limiter: Arc::new(RateLimiter::new()),
+            clock: Arc::new(SystemClock),
+        }
+    }
+
+    /// Builds state from the fail-closed [`AuthConfig`] aggregate.
+    ///
+    /// This repeats the validation `AuthConfig::new` performed so a caller
+    /// cannot accidentally pair the state with a weaker configuration.
+    pub fn from_config(
+        repository: AccountRepository,
+        config: AuthConfig,
+    ) -> Result<Self, AuthError> {
+        let signer = config.signer()?;
+        let csrf = config
+            .csrf_policy()
+            .map_err(|_| AuthError::InvalidOriginPolicy)?;
+        Ok(Self::new(repository, signer, csrf, config.cookie_secure))
+    }
+
+    /// Replaces the clock. Intended for tests and deterministic expiry checks.
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// Shared limiter handle, exposed for diagnostics and integration wiring.
+    pub fn rate_limiter(&self) -> Arc<RateLimiter> {
+        Arc::clone(&self.rate_limiter)
+    }
+
+    /// Repository handle, exposed so the coordinator can reuse the same store.
+    pub fn repository(&self) -> &AccountRepository {
+        &self.repository
+    }
+}
+
+/// Routes with the full `/api/...` paths, for `Router::merge`.
+pub fn router(state: AuthState) -> Router {
+    Router::new().nest("/api", api_router(state))
+}
+
+/// Routes without the `/api` prefix, for `Router::nest("/api", ...)`.
+pub fn api_router(state: AuthState) -> Router {
+    let router = Router::new()
+        .route("/login", post(login))
+        .route("/logout", post(logout))
+        .route("/session", get(session))
+        .with_state(state);
+
+    layer_api_headers(router)
+}
+
+fn layer_api_headers(router: Router) -> Router {
+    let mut router = router;
+    for (name, value) in guards::SECURITY_HEADERS {
+        router = router.layer(SetResponseHeaderLayer::overriding(
+            HeaderName::from_static(name),
+            HeaderValue::from_static(value),
+        ));
+    }
+    router.layer(SetResponseHeaderLayer::overriding(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(guards::CACHE_CONTROL_NO_STORE),
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// Handlers
+// ---------------------------------------------------------------------------
+
+/// `POST /api/login`
+///
+/// Ordering follows the documented contract: IP bucket, JSON parse, per-user
+/// bucket, credential check, then token issuance. Malformed JSON is 400 and
+/// every credential failure is the same 401.
+async fn login(
+    State(state): State<AuthState>,
+    connect: Result<ConnectInfo<SocketAddr>, ExtensionRejection>,
+    body: Bytes,
+) -> Response {
+    let address = client_address(connect);
+
+    let ip_key = rate_limit::login_ip_key(&address);
+    let ip_decision = state.rate_limiter.consume(
+        &ip_key,
+        rate_limit::LOGIN_IP_LIMIT,
+        rate_limit::LOGIN_WINDOW,
+    );
+    if !ip_decision.allowed {
+        return rate_limited(ip_decision);
+    }
+
+    let request: LoginRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(_) => return malformed_request(),
+    };
+
+    let normalized = password::normalize_username(&request.username);
+    let user_key = rate_limit::login_user_key(&address, &normalized);
+    let user_decision = state.rate_limiter.consume(
+        &user_key,
+        rate_limit::LOGIN_USER_LIMIT,
+        rate_limit::LOGIN_WINDOW,
+    );
+    if !user_decision.allowed {
+        return rate_limited(user_decision);
+    }
+
+    let account = match authenticate(&state.repository, &normalized, &request.password).await {
+        Ok(account) => account,
+        Err(()) => return ApiError::internal_message().into_response(),
+    };
+
+    let Some(account) = account else {
+        return invalid_credentials();
+    };
+
+    let token = match state.signer.sign(&account, state.clock.now_ms()) {
+        Ok(token) => token,
+        Err(_) => return ApiError::internal_message().into_response(),
+    };
+
+    // Both buckets are cleared only after a fully successful login, matching
+    // the legacy behavior.
+    state.rate_limiter.reset(&ip_key);
+    state.rate_limiter.reset(&user_key);
+
+    let user = account.into_session_user();
+    let cookie_header = cookie::session_cookie_header(&token, state.cookie_secure);
+    with_cookies(
+        (StatusCode::OK, Json(LoginResponse { ok: true, user })).into_response(),
+        &[cookie_header],
+    )
+}
+
+/// `POST /api/logout`
+///
+/// The legacy route accepted a cross-site request. The Rust target adds the
+/// shared same-origin check before deleting both cookies.
+async fn logout(State(state): State<AuthState>, method: Method, headers: HeaderMap) -> Response {
+    if let Err(error) = check_csrf(&state, &method, &headers) {
+        return csrf_rejected(error);
+    }
+
+    let cleared = cookie::cleared_session_cookie_headers(state.cookie_secure);
+    with_cookies(
+        (StatusCode::OK, Json(LogoutResponse { ok: true })).into_response(),
+        &cleared,
+    )
+}
+
+/// `GET /api/session`
+///
+/// Invalid, expired, tampered, disabled, deleted, and version-mismatched
+/// sessions all produce `{"user":null}`. Repository failures fail closed with a
+/// sanitized 500.
+async fn session(State(state): State<AuthState>, headers: HeaderMap) -> Response {
+    let cookie_header = headers
+        .get(header::COOKIE)
+        .and_then(|value| value.to_str().ok());
+
+    let Some(token) = cookie::session_token_from_header(cookie_header) else {
+        return Json(SessionResponse { user: None }).into_response();
+    };
+
+    let Some(claims) = state.signer.verify(token, state.clock.now_ms()) else {
+        return Json(SessionResponse { user: None }).into_response();
+    };
+
+    match state.repository.find_account_by_id(&claims.id).await {
+        Ok(Some(account))
+            if account.active && account.session_version == claims.session_version =>
+        {
+            Json(SessionResponse {
+                user: Some(account.into_session_user()),
+            })
+            .into_response()
+        }
+        Ok(_) => Json(SessionResponse { user: None }).into_response(),
+        Err(_) => ApiError::internal_message().into_response(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Credential verification
+// ---------------------------------------------------------------------------
+
+/// Async equivalent of [`password::verify_login`] over the SQL repository.
+///
+/// `Ok(None)` is returned for every credential failure (unknown, inactive,
+/// oversized input, wrong password) after a dummy Argon2id verification.
+/// `Err(())` marks a repository failure, which the handler turns into a
+/// sanitized 500.
+async fn authenticate(
+    repository: &AccountRepository,
+    normalized: &str,
+    supplied_password: &str,
+) -> Result<Option<AccountRecord>, ()> {
+    // Bound attacker-controlled input before hashing or querying.
+    if supplied_password.len() > password::MAX_LOGIN_PASSWORD_BYTES {
+        password::dummy_verify("");
+        return Ok(None);
+    }
+    if normalized.is_empty() || normalized.len() > password::MAX_LOGIN_USERNAME_BYTES {
+        password::dummy_verify(supplied_password);
+        return Ok(None);
+    }
+
+    let account = repository
+        .find_account_by_username(normalized)
+        .await
+        .map_err(|_| ())?;
+
+    let Some(account) = account.filter(|account| account.active) else {
+        password::dummy_verify(supplied_password);
+        return Ok(None);
+    };
+
+    if password::verify_password(&account.password_hash, supplied_password) {
+        Ok(Some(account))
+    } else {
+        Ok(None)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+fn client_address(connect: Result<ConnectInfo<SocketAddr>, ExtensionRejection>) -> String {
+    connect
+        .ok()
+        .map(|ConnectInfo(address)| address.ip().to_string())
+        .unwrap_or_default()
+}
+
+fn check_csrf(
+    state: &AuthState,
+    method: &Method,
+    headers: &HeaderMap,
+) -> Result<(), crate::auth::csrf::CsrfError> {
+    let origin = header_str(headers, header::ORIGIN);
+    let referer = header_str(headers, header::REFERER);
+    let sec_fetch_site = header_str(headers, HeaderName::from_static("sec-fetch-site"));
+    state
+        .csrf
+        .check(method.as_str(), origin, referer, sec_fetch_site)
+}
+
+fn header_str(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
+    headers.get(name).and_then(|value| value.to_str().ok())
+}
+
+fn invalid_credentials() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({ "message": "Username atau Password Guru Salah!" })),
+    )
+        .into_response()
+}
+
+fn malformed_request() -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({ "message": "Format permintaan tidak valid." })),
+    )
+        .into_response()
+}
+
+fn rate_limited(decision: RateLimitDecision) -> Response {
+    let message = format!(
+        "Terlalu banyak percobaan. Coba lagi dalam {} detik.",
+        decision.retry_after_seconds
+    );
+    let mut response = (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(json!({ "message": message })),
+    )
+        .into_response();
+
+    if let Ok(value) = HeaderValue::from_str(&decision.retry_after_seconds.to_string()) {
+        response.headers_mut().insert(header::RETRY_AFTER, value);
+    }
+    response
+}
+
+fn csrf_rejected(error: crate::auth::csrf::CsrfError) -> Response {
+    let message = error.clone().message();
+    let code = error.clone().code();
+    let status = StatusCode::from_u16(error.status()).unwrap_or(StatusCode::FORBIDDEN);
+    (status, Json(json!({ "message": message, "code": code }))).into_response()
+}
+
+fn with_cookies(mut response: Response, cookies: &[String]) -> Response {
+    for cookie in cookies {
+        match HeaderValue::from_str(cookie) {
+            Ok(value) => {
+                response.headers_mut().append(header::SET_COOKIE, value);
+            }
+            Err(_) => {
+                // Cookie values are built from signed base64url tokens and
+                // fixed attributes, so this is unreachable in practice. Failing
+                // closed avoids emitting a malformed header.
+                return ApiError::internal_message().into_response();
+            }
+        }
+    }
+    response
+}
