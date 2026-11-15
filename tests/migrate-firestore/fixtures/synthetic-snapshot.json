@@ -1,0 +1,162 @@
+{
+	"formatVersion": 1,
+	"exportedAt": "2026-11-16T00:00:00.000Z",
+	"projectId": "synthetic-examshield",
+	"collections": {
+		"accounts": [
+			{
+				"id": "acc_superadmin",
+				"username": "superadmin",
+				"passwordHash": "$argon2id$v=19$m=19456,t=2,p=1$c3ludGhldGljc2FsdA$aGFzaGhhc2hoYXNoaGFzaGhhc2g",
+				"role": "superadmin",
+				"active": true,
+				"sessionVersion": 0,
+				"createdAt": "2026-11-10T08:00:00.000Z",
+				"updatedAt": "2026-11-10T08:00:00.000Z"
+			},
+			{
+				"id": "acc_guru",
+				"username": "guru",
+				"passwordHash": "$argon2id$v=19$m=19456,t=2,p=1$Z3VydXNhbHRndXJ1$aGFzaGd1cnVoYXNoZ3VydQ",
+				"role": "teacher",
+				"active": true,
+				"sessionVersion": 3,
+				"createdAt": "2026-11-10T08:01:00.000Z",
+				"updatedAt": "2026-11-12T09:00:00.000Z"
+			},
+			{
+				"id": "acc_nonaktif",
+				"username": "nonaktif",
+				"passwordHash": "$argon2id$v=19$m=19456,t=2,p=1$bm9uYWt0aWZzYWx0$aGFzaG5vbmFrdGlm",
+				"role": "teacher",
+				"active": false,
+				"sessionVersion": 1,
+				"createdAt": "2026-11-10T08:02:00.000Z",
+				"updatedAt": "2026-11-12T09:01:00.000Z"
+			}
+		],
+		"exams": [
+			{
+				"id": "exam_default",
+				"subject": "Informatika & Komputer",
+				"date": "2026-11-16",
+				"startTime": "07:00",
+				"endTime": "16:00",
+				"duration": 60,
+				"pin": "1234",
+				"url": "",
+				"usesGlobalUrl": true,
+				"createdAt": "2026-11-10T09:00:00.000Z",
+				"updatedAt": "2026-11-10T09:00:00.000Z"
+			},
+			{
+				"id": "exam_custom",
+				"subject": "Matematika",
+				"date": "2026-11-17",
+				"startTime": "08:00",
+				"endTime": "10:00",
+				"duration": 120,
+				"pin": "9876",
+				"url": "https://docs.google.com/forms/d/e/SYNTHETIC/viewform",
+				"usesGlobalUrl": false,
+				"createTime": "2026-11-11T09:00:00.000Z",
+				"updateTime": "2026-11-11T09:30:00.000Z"
+			}
+		],
+		"attempts": [
+			{
+				"id": "attempt_active",
+				"examId": "exam_default",
+				"subject": "Informatika & Komputer",
+				"studentName": "Siswa Sintetis A",
+				"nisn": "0000000001",
+				"clientId": "client-synthetic-aaaaaaaa",
+				"status": "active",
+				"startedAt": "2026-11-16T00:00:00.000Z",
+				"deadline": 1763258400000,
+				"violations": 1,
+				"strikes": 1,
+				"unlockCount": 2,
+				"unlockCode": "123456",
+				"unlockCodeUpdatedAt": "2026-11-16T00:20:00.000Z",
+				"lastUnlockAt": "2026-11-16T00:21:00.000Z",
+				"resumeCount": 3,
+				"lastResumeAt": "2026-11-16T00:22:00.000Z",
+				"lastViolationAt": "2026-11-16T00:19:00.000Z",
+				"lastViolationReason": "Memuat ulang halaman ujian",
+				"endedAt": null,
+				"exitReason": null,
+				"extensionCount": 0,
+				"extendedMs": 0,
+				"lastExtendedAt": null,
+				"lastExtensionReason": null,
+				"resumeAfterExtension": false,
+				"createdAt": "2026-11-16T00:00:00.000Z",
+				"updatedAt": "2026-11-16T00:22:00.000Z"
+			},
+			{
+				"id": "attempt_finished",
+				"examId": "exam_custom",
+				"subject": "Matematika",
+				"studentName": "Siswa Sintetis B",
+				"nisn": "0000000002",
+				"clientId": "client-synthetic-bbbbbbbb",
+				"status": "finished",
+				"startedAt": "2026-11-15T01:00:00.000Z",
+				"deadline": 1763174400000,
+				"violations": 0,
+				"strikes": 0,
+				"unlockCount": 0,
+				"unlockCode": null,
+				"unlockCodeUpdatedAt": null,
+				"lastUnlockAt": null,
+				"resumeCount": 1,
+				"lastResumeAt": "2026-11-15T01:05:00.000Z",
+				"lastViolationAt": null,
+				"lastViolationReason": null,
+				"endedAt": "2026-11-15T01:45:00.000Z",
+				"exitReason": "Selesai",
+				"extensionCount": 1,
+				"extendedMs": 300000,
+				"lastExtendedAt": "2026-11-15T01:30:00.000Z",
+				"lastExtensionReason": "Tambah waktu 5 menit: koneksi terputus",
+				"resumeAfterExtension": false,
+				"createdAt": "2026-11-15T01:00:00.000Z",
+				"updatedAt": "2026-11-15T01:45:00.000Z"
+			}
+		],
+		"logs": [
+			{
+				"id": "log_violation",
+				"attemptId": "attempt_active",
+				"kind": "violation",
+				"violationType": "Memuat ulang halaman ujian",
+				"totalViolations": 1,
+				"studentName": "Siswa Sintetis A",
+				"nisn": "0000000001",
+				"subject": "Informatika & Komputer",
+				"timestamp": "16/11/2026, 07.19.00",
+				"createdAt": "2026-11-16T00:19:00.000Z"
+			},
+			{
+				"id": "log_exit",
+				"attemptId": "attempt_finished",
+				"kind": "exit",
+				"violationType": "Selesai",
+				"totalViolations": 0,
+				"studentName": "Siswa Sintetis B",
+				"nisn": "0000000002",
+				"subject": "Matematika",
+				"timestamp": "15/11/2026, 08.45.00",
+				"createdAt": "2026-11-15T01:45:00.000Z"
+			}
+		]
+	},
+	"settings": {
+		"id": "portal",
+		"googleFormUrl": "https://docs.google.com/forms/d/e/SYNTHETIC/viewform",
+		"webhookUrl": "https://script.google.com/macros/s/SYNTHETIC/exec",
+		"initialized": true,
+		"updatedAt": "2026-11-12T10:00:00.000Z"
+	}
+}
