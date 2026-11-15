@@ -11,6 +11,18 @@ export const e2e = readE2eConfig();
  * @param {import('@playwright/test').BrowserContext} context
  */
 export async function isolateNetwork(context) {
+	const localOrigin = new URL(e2e.baseURL).origin;
+	// Registered first so the route-specific stubs below take precedence.
+	// Anything else leaving loopback is aborted instead of reaching the
+	// network, keeping the suite deterministic and offline.
+	await context.route('**/*', (route) => {
+		const requestUrl = new URL(route.request().url());
+		if (requestUrl.protocol !== 'http:' && requestUrl.protocol !== 'https:') {
+			return route.continue();
+		}
+		if (requestUrl.origin === localOrigin) return route.continue();
+		return route.abort('blockedbyclient');
+	});
 	await context.route('https://cdnjs.cloudflare.com/**', (route) =>
 		route.fulfill({ status: 200, contentType: 'text/css', body: '' })
 	);

@@ -34,8 +34,9 @@ binary directly.
 - Session secret and synthetic credentials are generated/test-only and are not
   printed. The temporary database is removed on graceful shutdown; stale
   directories from hard-killed runs are removed by the next start.
-- External browser requests are stubbed: the Font Awesome CDN is answered with
-  an empty stylesheet and the synthetic form URL is served from loopback.
+- External browser requests are blocked. The Font Awesome CDN is answered with
+  an empty stylesheet and the synthetic form URL is served from loopback; any
+  other non-loopback HTTP(S) request is aborted by the context route guard.
 - The runner refuses to use remote credentials. Do not set `E2E_BASE_URL`
   unless you intentionally point the suite at another local/staging target.
 
@@ -44,14 +45,5 @@ binary directly.
 | Spec | Flow |
 |---|---|
 | `auth.spec.js` | protected-route redirect with local `next`, invalid login, login/session/logout revocation, anonymous monitoring API |
-| `workflow.spec.js` | teacher creates an exam through the UI, teacher projection keeps PIN, public projection omits PIN/URL, student wrong PIN then unlock, heartbeat response + `Server-Timing`, teacher monitoring shows the active session |
-
-## Known backend gaps (not changed here)
-
-The current Rust router does not mount `GET /api/teacher/exams` or
-`GET /api/teacher/settings`, although the static SPA loads them. Exam creation
-still succeeds through `POST /api/exams`; the UI's post-save list stays empty
-because its follow-up read returns 404. The workflow spec therefore verifies
-the created exam through the authenticated `/api/exams` boundary and keeps the
-UI assertion to the save notice. These are read-endpoint integration gaps for
-the router owner, not failures of the E2E harness.
+| `workflow.spec.js` | teacher creates an exam through the UI, the teacher list refreshes with the new row, public projection omits PIN/URL, student wrong PIN then unlock, heartbeat response + `Server-Timing`, teacher monitoring shows the active session |
+| `teacher-pages.spec.js` | settings page policy and empty-webhook save, live dashboard counts and activity, violations table for a synthetic violation, anonymous admin login plus superadmin bootstrap accounts and Turso driver |

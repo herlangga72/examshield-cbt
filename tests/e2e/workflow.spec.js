@@ -32,16 +32,10 @@ test('teacher creates an exam in the UI and the public projection omits secrets'
 	await page.getByRole('button', { name: 'Simpan Jadwal Ujian' }).click();
 
 	await expect(page.getByText('Jadwal ujian berhasil disimpan.')).toBeVisible();
-
-	// The current Rust router does not yet mount `/api/teacher/exams`, so the
-	// page's universal load reports an empty list even though creation
-	// succeeds. Verify the teacher projection through the authenticated API
-	// boundary instead of asserting on that known-missing read endpoint.
-	const teacherPayload = await page.evaluate(() =>
-		fetch('/api/exams', { headers: { accept: 'application/json' } }).then((response) => response.json())
-	);
-	const teacherExam = teacherPayload.exams.find((exam) => exam.subject === subject);
-	expect(teacherExam).toMatchObject({ subject, pin, duration: 45 });
+	const table = page.locator('table');
+	await expect(table.getByText(subject, { exact: true }).first()).toBeVisible();
+	await expect(table.getByText(pin, { exact: true }).first()).toBeVisible();
+	await expect(table.getByText('45 mnt', { exact: true }).first()).toBeVisible();
 
 	// `request` has no session cookie, so this is the public projection.
 	const publicResponse = await request.get('/api/exams');
