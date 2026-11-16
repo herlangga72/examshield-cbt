@@ -72,14 +72,9 @@ bun run build:binary:aot
 
 Perintah ini membutuhkan Bun canary yang mendukung `Bun.build` dengan `compile.aot` dan `compile.trim`. Hasilnya sekitar 66 MB, dan image scratch final sekitar 71 MB. Build binary biasa tetap tersedia lewat `bun run build:binary` untuk development dan smoke test Node.
 
-## Arsitektur
+## Arsitektur dan panduan operasi
 
-Peta batas modul lengkap tersedia di [`docs/architecture.md`](docs/architecture.md).
-
-- Browser memanggil SvelteKit route, lalu route meneruskan pekerjaan ke `src/lib/server` dan database.
-- UI memakai client API bersama, bukan menggandakan `fetch` dan penanganan error.
-- Route menangani HTTP secara tipis, sedangkan modul domain menangani aturan aplikasi.
-- Database dipilih melalui `src/lib/server/db/index.js`, dengan driver JSON lokal atau Firestore.
+Dokumentasi canonical dengan format OKF untuk arsitektur, setup developer, workload/load testing, serta CI/deployment tersedia di [`docs/knowledge/index.md`](docs/knowledge/index.md).
 
 ## Tes
 
