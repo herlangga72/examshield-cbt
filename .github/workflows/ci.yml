@@ -1,51 +1,99 @@
 name: CI
 
+# Checks only: no deployment, registry publish, or cloud credentials.
 on:
   push:
     branches: [master]
   pull_request:
 
-jobs:
-  quality:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.4
-      - run: bun install --frozen-lockfile
-      - run: bun run check
-      - run: bun test
-      - run: node --test tests/*.test.js
+permissions:
+  contents: read
 
-  docker:
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  frontend:
+    name: SvelteKit SPA
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-      - run: docker build -t examshield:ci .
-      - name: Smoke test the image
-        run: |
-          docker run -d --name examshield-ci -p 3000:8080 \
-            -e SESSION_SECRET=ci-secret-ci-secret-ci-secret \
-            -e EXIT_PIN=ci-exit-pin \
-            -e DATA_DRIVER=file \
-            -e DATA_DIR=/tmp/examshield-ci \
-            examshield:ci
-          trap "docker rm -f examshield-ci" EXIT
-          for i in $(seq 1 30); do
-            if curl --fail http://127.0.0.1:3000/; then exit 0; fi
-            sleep 1
-          done
-          docker logs examshield-ci
-          exit 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run check
+      - run: npm run build
+
+  migrations:
+    name: SQL migrations
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.94.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend -> target
+      - name: Install sqlite3 and libclang
+        run: sudo apt-get update && sudo apt-get install -y sqlite3 libclang-dev
+      - run: bash backend/migrations/tests/schema_test.sh
+      - name: Rust migration tests
+        working-directory: backend
+        run: cargo test --locked --features test-local --test migrations
+
+  rust:
+    name: Rust backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.94.1
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend -> target
+      - name: Install libclang
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --all-targets --features test-local -- -D warnings
+      - run: cargo test --locked --features test-local
 
   e2e:
+    name: Local Playwright E2E
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [frontend, rust]
     steps:
       - uses: actions/checkout@v5
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
         with:
-          bun-version: 1.4.4
-      - run: bun install --frozen-lockfile
-      - run: bunx playwright install --with-deps chromium
-      - run: bun run test:e2e
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.94.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend -> target
+      - name: Install libclang
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run build
+      - run: node tests/e2e/run-local.mjs --skip-build
