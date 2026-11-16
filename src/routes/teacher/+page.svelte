@@ -402,11 +402,11 @@
 										<span class="text-slate-400 font-normal">({log.nisn})</span>
 									</p>
 									<p class="text-xs text-slate-600 truncate">
-										{log.violationType || kindLabel(log.kind)} &middot; {log.subject}
+										{log.violationType || kindLabel(log.kind ?? '')} &middot; {log.subject}
 									</p>
 								</div>
-								<span class="text-[10px] px-2 py-1 rounded font-semibold shrink-0 {kindBadge(log.kind)}">
-									{kindLabel(log.kind)}
+								<span class="text-[10px] px-2 py-1 rounded font-semibold shrink-0 {kindBadge(log.kind ?? '')}">
+									{kindLabel(log.kind ?? '')}
 								</span>
 							</div>
 							<p class="text-[11px] text-slate-400">
