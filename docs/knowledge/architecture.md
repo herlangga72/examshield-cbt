@@ -57,6 +57,8 @@ The service is a stateful application backed by a remote database. Effective cap
 
 # Related concepts
 
+- [Repository structure](/code-structure.md)
+- [Naming conventions](/naming-conventions.md)
 - [Developer setup](/setup.md)
 - [Workload and load testing](/load-testing.md)
 - [CI and deployment](/ci-deployment.md)

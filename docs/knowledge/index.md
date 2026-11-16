@@ -9,6 +9,8 @@ runbooks remain outside this bundle.
 
 ## Concepts
 
+- [Repository structure](code-structure.md) - Directory map, request flow, and guidance on where code and tests belong.
+- [Naming conventions](naming-conventions.md) - Observed and recommended naming patterns for JavaScript, Svelte, Rust, tests, migrations, and docs.
 - [Architecture](architecture.md) - Current frontend, Rust API, persistence, and trust boundaries.
 - [Developer setup](setup.md) - Local prerequisites, configuration, and checks.
 - [Workload and load testing](load-testing.md) - Known workload behavior, synthetic benchmark, and measurement status.
