@@ -1,46 +1,62 @@
+# Dependencies
 node_modules
 
-# Test artifacts
+# Build & framework outputs
+/.svelte-kit
+/build
+/backend/target
+**/*.rs.bk
+.output
+.vercel
+.netlify
+.wrangler
+
+# Test & agent artifacts
 /test-results
 /playwright-report
 /blob-report
 /playwright/.cache
 /.superpowers
 
-.output
-.vercel
-.netlify
-.wrangler
-/.svelte-kit
-/build
-/examshield
-
-# Runtime data store (exams, logs)
+# Local databases & runtime data
 /data
-!data/.gitkeep
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
 
-# Firebase
+# Migration exports & generated SQL bundles
+/snapshot.json
+/*-snapshot.json
+data.sql
+
+# Firebase & logs
 /.firebase
-firebase-debug.log
-firestore-debug.log
-ui-debug.log
+*.log
+firebase-debug*.log
+firestore-debug*.log
+ui-debug*.log
 *serviceAccount*.json
 *firebase-adminsdk*.json
 service-account*.json
 
-# OS
-.DS_Store
-Thumbs.db
-
-# Env
+# Environment & deployment secrets
 .env
 .env.*
 !.env.example
 !.env.test
+/.deploy-credentials.txt
 
 # Vite
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 
-# Deployment secrets
-/.deploy-credentials.txt
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
