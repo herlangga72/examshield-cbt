@@ -47,7 +47,6 @@ Use this map to find the right home for a change before editing. It describes th
 | `tests/*.test.js` | Node test-runner tests for frontend/shared utilities and contracts | Unit and contract coverage close to existing test conventions |
 | `tests/migrate-firestore/` | Offline and guarded migration tooling tests with synthetic fixtures | Migration transformation, CLI, and safety tests |
 | `tests/e2e/` | Isolated Rust + built SPA Playwright suite | Full application/browser flows against local synthetic data |
-| `e2e/` | Older frontend Playwright suite/configuration | Check which suite CI and current changes exercise before adding tests |
 | `scripts/` | Build, migration, benchmark, and operational helper scripts | Non-application tooling; preserve safety guards for remote operations |
 | `docs/knowledge/` | OKF 0.2 knowledge bundle | Source-grounded concepts with YAML frontmatter and bundle-relative links |
 | `docs/contracts/`, `docs/deploy/` | Detailed behavioral contracts and deployment/runbook material | Update the owner document when its contract or operation changes |

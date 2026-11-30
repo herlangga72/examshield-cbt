@@ -20,8 +20,8 @@
 		"check:globals": "node scripts/check-globals.mjs src",
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./jsconfig.json --watch",
 		"test": "node --test tests/*.test.js",
-		"test:e2e": "playwright test --config e2e/playwright.config.js",
-		"test:e2e:ui": "playwright test --ui --config e2e/playwright.config.js",
+		"test:e2e": "node tests/e2e/run-local.mjs",
+		"test:e2e:ui": "node tests/e2e/run-local.mjs -- --ui",
 		"start": "vite preview --host 0.0.0.0",
 		"db:emulator": "npm_config_engine_strict=false npx firebase-tools emulators:start --only firestore --project demo-examshield --config firebase.json"
 	},
