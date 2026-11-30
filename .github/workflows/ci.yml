@@ -1,17 +1,19 @@
-name: CI
+name: CI/CD
 
-# Checks only: no deployment, registry publish, or cloud credentials.
+# PRs run checks only. Pushes to master (and manual dispatches) deploy to GCP
+# via Workload Identity Federation after all check jobs pass.
 on:
   push:
     branches: [master]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -98,3 +100,99 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm run build
       - run: node tests/e2e/run-local.mjs --skip-build
+
+  deploy:
+    name: Deploy to GCP
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [frontend, migrations, rust, e2e]
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/master') || github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      GCP_PROJECT: examshield-cbt-2026
+      GCP_REGION: asia-southeast2
+      CLOUD_RUN_SERVICE: examshield-rust-candidate
+      AR_IMAGE: asia-southeast2-docker.pkg.dev/examshield-cbt-2026/examshield/rust-candidate
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Authenticate to GCP (OIDC)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker "${GCP_REGION}-docker.pkg.dev" --quiet
+
+      - name: Set up Rust for Turso migrations
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.94.1
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend -> target
+
+      - name: Install libclang for migration runner
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev
+
+      - name: Apply pending Turso migrations
+        run: |
+          set -euo pipefail
+          TURSO_DATABASE_URL="$(gcloud secrets versions access latest --secret=examshield-rust-turso-url --project="${GCP_PROJECT}")" \
+          TURSO_AUTH_TOKEN="$(gcloud secrets versions access latest --secret=examshield-rust-turso-token --project="${GCP_PROJECT}")" \
+          cargo run --locked --manifest-path backend/Cargo.toml --bin migrate
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Compute image tag
+        id: meta
+        run: echo "tag=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push container image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.AR_IMAGE }}:${{ steps.meta.outputs.tag }}
+            ${{ env.AR_IMAGE }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Deploy Cloud Run service
+        run: |
+          gcloud run services update "${CLOUD_RUN_SERVICE}" \
+            --project="${GCP_PROJECT}" \
+            --region="${GCP_REGION}" \
+            --image="${AR_IMAGE}:${{ steps.meta.outputs.tag }}" \
+            --quiet
+
+      - name: Set up Node.js for Firebase Hosting
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Build SPA and deploy Firebase Hosting
+        run: |
+          npm ci
+          npm run build
+          npm_config_engine_strict=false npx --yes firebase-tools@latest deploy \
+            --only hosting \
+            --project "${GCP_PROJECT}" \
+            --config firebase.production-live-rust.json \
+            --non-interactive
+
+      - name: Smoke-test production health
+        run: |
+          set -euo pipefail
+          curl -fsS "https://${GCP_PROJECT}.web.app/health/ready" | grep -q '"status":"ready"'
+          curl -fsS -o /dev/null "https://${GCP_PROJECT}.web.app/"
