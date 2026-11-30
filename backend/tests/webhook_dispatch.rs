@@ -470,6 +470,7 @@ impl TeacherAuth for HeaderAuth {
             id: "teacher-1".to_owned(),
             username: "guru".to_owned(),
             role: Role::Teacher,
+            assigned_room: String::new(),
         }))
     }
 }
@@ -493,6 +494,7 @@ async fn teacher_harness() -> TeacherHarness {
             exam: &snapshot,
             student_name: "Siti Aminah",
             nisn: NISN,
+            exam_room: "1",
             client_id: CLIENT,
             now: BASE,
             new_id: ATTEMPT,

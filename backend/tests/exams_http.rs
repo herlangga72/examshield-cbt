@@ -82,6 +82,7 @@ fn session_user(id: &str, username: &str, role: Role) -> SessionUser {
         id: id.to_owned(),
         username: username.to_owned(),
         role,
+        assigned_room: String::new(),
     }
 }
 
@@ -143,6 +144,7 @@ fn account(id: &str, username: &str, role: Role, session_version: i64) -> Accoun
         id: id.to_owned(),
         username: username.to_owned(),
         role,
+        assigned_room: String::new(),
         active: true,
         session_version,
         password_hash: String::new(),

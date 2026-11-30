@@ -837,6 +837,56 @@ async fn violation_reasons_are_truncated_to_two_hundred_characters() {
     );
 }
 
+#[tokio::test]
+async fn exam_unlock_accepts_alphanumeric_participant_id_and_numeric_exam_room() {
+    let harness = harness().await;
+    seed_exam(&harness.store, EXAM, PIN, FORM_URL).await;
+
+    let (status, _, body) = post_json(
+        &harness.app,
+        &format!("/api/exams/{EXAM}/unlock"),
+        json!({
+            "pin": PIN,
+            "studentName": "Budi Santoso",
+            "nisn": "XII-TKJ-01A",
+            "examRoom": "3",
+            "clientId": CLIENT,
+        }),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["attempt"]["nisn"], "XII-TKJ-01A");
+    assert_eq!(body["attempt"]["examRoom"], "3");
+
+    let id = body["attempt"]["id"].as_str().expect("attempt id");
+    let stored = attempt_row(&harness.store, id).await.expect("attempt row");
+    assert_eq!(stored.text("nisn"), Some("XII-TKJ-01A"));
+    assert_eq!(stored.text("exam_room"), Some("3"));
+}
+
+#[tokio::test]
+async fn exam_unlock_rejects_non_numeric_exam_room() {
+    let harness = harness().await;
+    seed_exam(&harness.store, EXAM, PIN, FORM_URL).await;
+
+    let (status, _, body) = post_json(
+        &harness.app,
+        &format!("/api/exams/{EXAM}/unlock"),
+        json!({
+            "pin": PIN,
+            "studentName": "Budi Santoso",
+            "nisn": "XII-TKJ-01A",
+            "examRoom": "Ruang 3A",
+            "clientId": CLIENT,
+        }),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["message"], "Ruang ujian harus berupa angka.");
+}
+
 // ---------------------------------------------------------------------------
 // Rate limiting
 // ---------------------------------------------------------------------------

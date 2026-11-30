@@ -213,6 +213,7 @@ pub struct StartRequest<'a> {
     pub exam: &'a ExamSnapshot,
     pub student_name: &'a str,
     pub nisn: &'a str,
+    pub exam_room: &'a str,
     /// Already trimmed and length-capped by the HTTP layer.
     pub client_id: &'a str,
     pub now: i64,
@@ -302,6 +303,7 @@ pub fn start_attempt(
         subject: request.exam.subject.clone(),
         student_name: request.student_name.to_owned(),
         nisn: request.nisn.to_owned(),
+        exam_room: request.exam_room.to_owned(),
         client_id: request.client_id.to_owned(),
         status: AttemptStatus::Active,
         started_at: request.now,

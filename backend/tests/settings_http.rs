@@ -125,6 +125,7 @@ fn account(id: &str, username: &str, role: Role) -> AccountRecord {
         id: id.to_owned(),
         username: username.to_owned(),
         role,
+        assigned_room: String::new(),
         active: true,
         session_version: 0,
         password_hash: String::new(),

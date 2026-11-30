@@ -266,9 +266,11 @@ where
     A: TeacherAuth + Send + Sync + 'static,
 {
     let started = Instant::now();
-    if let Some(response) = authorize(api.auth.as_ref(), &headers, "attempts", started) {
-        return response;
-    }
+    let actor = match authorize(api.auth.as_ref(), &headers, "attempts", started) {
+        Ok(actor) => actor,
+        Err(response) => return *response,
+    };
+    let room_scope = actor.scoped_room();
     let now_ms = api.clock.now_ms();
 
     let limit = match parse_limit(query.limit.as_deref()) {
@@ -317,10 +319,13 @@ where
         };
 
         let repository = RevisionRepository::new(api.store.clone());
-        let page = match repository.revision_page(request).await {
+        let mut page = match repository.revision_page(request).await {
             Ok(page) => page,
             Err(error) => return monitoring_error(error, "attempts", started),
         };
+        if let Some(room) = room_scope {
+            page.attempts.retain(|attempt| attempt.exam_room == room);
+        }
         let (next_revision, gap) = match page.completion {
             PageCompletion::Complete => (page.next_revision, None),
             PageCompletion::More => (None, None),
@@ -348,10 +353,13 @@ where
     };
 
     let repository = MonitoringRepository::new(api.store.clone());
-    let page = match repository.teacher_attempts_page(request).await {
+    let mut page = match repository.teacher_attempts_page(request).await {
         Ok(page) => page,
         Err(error) => return monitoring_error(error, "attempts", started),
     };
+    if let Some(room) = room_scope {
+        page.attempts.retain(|attempt| attempt.exam_room == room);
+    }
 
     let (next_since, gap) = match page.completion {
         PageCompletion::Complete => (page.next_since, None),
@@ -381,9 +389,10 @@ where
     A: TeacherAuth + Send + Sync + 'static,
 {
     let started = Instant::now();
-    if let Some(response) = authorize(api.auth.as_ref(), &headers, "monitoring", started) {
-        return response;
-    }
+    let actor = match authorize(api.auth.as_ref(), &headers, "monitoring", started) {
+        Ok(actor) => actor,
+        Err(response) => return *response,
+    };
     let limit = match parse_limit(query.limit.as_deref()) {
         Ok(Some(limit)) => limit,
         Ok(None) => OPEN_ATTEMPT_LIMIT,
@@ -392,7 +401,10 @@ where
     let now_ms = api.clock.now_ms();
     let repository = MonitoringRepository::new(api.store.clone());
 
-    let active = match repository.open_attempts(now_ms, limit).await {
+    let active = match repository
+        .open_attempts_in_room(now_ms, limit, actor.scoped_room())
+        .await
+    {
         Ok(active) => active,
         Err(error) => return monitoring_error(error, "monitoring", started),
     };
@@ -409,12 +421,13 @@ where
     A: TeacherAuth + Send + Sync + 'static,
 {
     let started = Instant::now();
-    if let Some(response) = authorize(api.auth.as_ref(), &headers, "dashboard", started) {
-        return response;
-    }
+    let actor = match authorize(api.auth.as_ref(), &headers, "dashboard", started) {
+        Ok(actor) => actor,
+        Err(response) => return *response,
+    };
     let now_ms = api.clock.now_ms();
 
-    match build_dashboard(&api.store, now_ms).await {
+    match build_dashboard(&api.store, now_ms, actor.scoped_room()).await {
         Ok(dashboard) => {
             let body = DashboardResponse {
                 dashboard,
@@ -436,27 +449,27 @@ fn authorize<A>(
     headers: &HeaderMap,
     timing_name: &'static str,
     started: Instant,
-) -> Option<Response>
+) -> Result<crate::auth::SessionUser, Box<Response>>
 where
     A: TeacherAuth,
 {
     match auth.resolve_actor(headers) {
         Ok(actor) => match require_teacher(actor.as_ref()) {
-            Ok(_) => None,
-            Err(denial) => Some(json_response(
+            Ok(user) => Ok(user.clone()),
+            Err(denial) => Err(Box::new(json_response(
                 StatusCode::from_u16(denial.status).unwrap_or(StatusCode::UNAUTHORIZED),
                 &json!({ "message": denial.message }),
                 timing_name,
                 started,
-            )),
+            ))),
         },
         Err(error) => {
             log_auth_error(&error);
-            Some(api_error_response(
+            Err(Box::new(api_error_response(
                 ApiError::internal_message(),
                 timing_name,
                 started,
-            ))
+            )))
         }
     }
 }
@@ -616,6 +629,7 @@ struct DashboardAttempt {
     subject: String,
     student_name: String,
     nisn: String,
+    exam_room: String,
     status: &'static str,
     deadline: i64,
     remaining_seconds: i64,
@@ -632,6 +646,7 @@ impl From<MonitoringAttempt> for DashboardAttempt {
             subject: attempt.subject,
             student_name: attempt.student_name,
             nisn: attempt.nisn,
+            exam_room: attempt.exam_room,
             status: attempt.status.as_str(),
             deadline: attempt.deadline,
             remaining_seconds: attempt.remaining_seconds,
@@ -697,15 +712,23 @@ impl From<MonitoringLog> for DashboardLog {
     }
 }
 
-async fn build_dashboard(store: &Store, now_ms: i64) -> Result<DashboardBody, MonitoringError> {
+async fn build_dashboard(
+    store: &Store,
+    now_ms: i64,
+    room_scope: Option<&str>,
+) -> Result<DashboardBody, MonitoringError> {
     let repository = MonitoringRepository::new(store.clone());
     let counts: DashboardCounts = repository.dashboard_counts(now_ms).await?;
-    let active = repository
+    let mut active = repository
         .dashboard_active_attempts(now_ms, DASHBOARD_ATTEMPT_LIMIT)
         .await?;
-    let attention = repository
+    let mut attention = repository
         .dashboard_attention_attempts(now_ms, DASHBOARD_ATTEMPT_LIMIT)
         .await?;
+    if let Some(room) = room_scope {
+        active.retain(|attempt| attempt.exam_room == room);
+        attention.retain(|attempt| attempt.exam_room == room);
+    }
     let day = jakarta_day(now_ms);
     // The legacy dashboard resolves today's logs before taking its ten newest.
     // Reading the newest thousand overall is equivalent for the ten newest of

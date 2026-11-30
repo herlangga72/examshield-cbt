@@ -472,7 +472,15 @@ async fn admin_bootstrap_returns_the_role_dependent_page_contract() {
     for account in accounts {
         assert_eq!(
             sorted(object_keys(account)),
-            vec!["active", "createdAt", "id", "role", "updatedAt", "username",]
+            vec![
+                "active",
+                "assignedRoom",
+                "createdAt",
+                "id",
+                "role",
+                "updatedAt",
+                "username",
+            ]
         );
         assert!(account.get("passwordHash").is_none());
         assert!(account.get("sessionVersion").is_none());
@@ -505,7 +513,7 @@ async fn dashboard_monitoring_and_violations_page_loads_are_mounted() {
     assert_eq!(session.status, StatusCode::OK);
     assert_eq!(
         sorted(object_keys(&session.body["user"])),
-        vec!["id", "role", "username"]
+        vec!["assignedRoom", "id", "role", "username"]
     );
     assert_eq!(session.body["user"]["role"], json!("teacher"));
 

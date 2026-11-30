@@ -112,6 +112,8 @@ pub const MIN_CLIENT_ID_LENGTH: usize = 8;
 pub const MAX_STUDENT_NAME_LENGTH: usize = 120;
 /// Maximum accepted NISN length.
 pub const MAX_NISN_LENGTH: usize = 40;
+/// Maximum accepted exam room digits.
+pub const MAX_EXAM_ROOM_LENGTH: usize = 10;
 /// Default exit reason when the request omits one.
 pub const DEFAULT_EXIT_REASON: &str = "Ujian diakhiri dengan PIN guru";
 
@@ -142,6 +144,7 @@ pub const VIOLATION_WINDOW: Duration = Duration::from_secs(60);
 
 const INVALID_DEVICE_MESSAGE: &str = "Identitas perangkat tidak valid.";
 const MISSING_STUDENT_MESSAGE: &str = "Nama dan NISN wajib diisi.";
+const INVALID_EXAM_ROOM_MESSAGE: &str = "Ruang ujian harus berupa angka.";
 const WRONG_EXAM_PIN_MESSAGE: &str = "PIN ujian salah! Silakan tanyakan kepada pengawas/guru.";
 const WRONG_EXIT_PIN_MESSAGE: &str = "PIN Guru Salah! Konfirmasi dengan pengawas Anda.";
 const MISSING_VIOLATION_MESSAGE: &str = "Data pelanggaran tidak lengkap.";
@@ -368,10 +371,18 @@ async fn unlock(
     let pin = pin.trim();
     let student_name = trim_truncate(&field_string(&body, "studentName"), MAX_STUDENT_NAME_LENGTH);
     let nisn = trim_truncate(&field_string(&body, "nisn"), MAX_NISN_LENGTH);
+    let exam_room_raw = field_string(&body, "examRoom");
+    let exam_room = exam_room_raw.trim();
     let client_id = trim_truncate(&field_string(&body, "clientId"), MAX_CLIENT_ID_LENGTH);
 
     if student_name.is_empty() || nisn.is_empty() {
         return problem(StatusCode::BAD_REQUEST, MISSING_STUDENT_MESSAGE, None);
+    }
+    if !exam_room.is_empty()
+        && (exam_room.len() > MAX_EXAM_ROOM_LENGTH
+            || !exam_room.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return problem(StatusCode::BAD_REQUEST, INVALID_EXAM_ROOM_MESSAGE, None);
     }
     if client_id.chars().count() < MIN_CLIENT_ID_LENGTH {
         return problem(StatusCode::BAD_REQUEST, INVALID_DEVICE_MESSAGE, None);
@@ -395,6 +406,7 @@ async fn unlock(
             exam: &snapshot,
             student_name: &student_name,
             nisn: &nisn,
+            exam_room,
             client_id: &client_id,
             now,
             new_id: &new_id,

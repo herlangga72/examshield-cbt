@@ -3,7 +3,7 @@
 
 	/**
 	 * @type {{
-	 *   student: { name: string, nisn: string }
+	 *   student: { name: string, nisn: string, room?: string }
 	 * }}
 	 */
 	let { student } = $props();
@@ -31,6 +31,10 @@
 				<span class="font-semibold">{student.name}</span>
 				<span class="text-indigo-400">|</span>
 				<span class="text-indigo-200">{student.nisn}</span>
+				{#if student.room}
+					<span class="text-indigo-400">|</span>
+					<span class="text-indigo-100 font-semibold">Ruang {student.room}</span>
+				{/if}
 			</div>
 		{/if}
 

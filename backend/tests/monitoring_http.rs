@@ -218,6 +218,7 @@ impl Fixture {
             id: ACCOUNT_ID.to_owned(),
             username: USERNAME.to_owned(),
             role: Role::Teacher,
+            assigned_room: String::new(),
             active: true,
             session_version: 0,
             password_hash: String::new(),
@@ -1039,6 +1040,7 @@ async fn monitoring_returns_open_attempts_in_deadline_order_with_closed_fields()
         "unlockCode",
         "lastViolationAt",
         "lastViolationReason",
+        "examRoom",
     ];
     let attempt = body["active"][0].as_object().expect("attempt object");
     assert_eq!(attempt.len(), expected.len());
@@ -1141,9 +1143,10 @@ async fn dashboard_returns_exact_counts_and_closed_projections() {
     let active_keys = active[0].as_object().expect("dashboard attempt");
     assert_eq!(
         active_keys.len(),
-        11,
+        12,
         "dashboard attempt projection is closed"
     );
+    assert!(active_keys.contains_key("examRoom"));
     assert!(!active_keys.contains_key("clientId"));
     assert!(!active_keys.contains_key("unlockCode"));
 

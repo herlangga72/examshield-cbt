@@ -40,6 +40,8 @@ pub struct Account {
     pub id: String,
     pub username: String,
     pub role: Role,
+    #[serde(default)]
+    pub assigned_room: String,
     pub active: bool,
     pub created_at: String,
     pub updated_at: String,
@@ -54,6 +56,7 @@ pub struct NewAccount {
     pub username: String,
     pub password: String,
     pub role: Role,
+    pub assigned_room: String,
     pub active: bool,
 }
 
@@ -67,6 +70,7 @@ impl NewAccount {
             username: username.into(),
             password: password.into(),
             role,
+            assigned_room: String::new(),
             active: true,
         }
     }
@@ -81,6 +85,7 @@ pub struct AccountPatch {
     pub username: Option<String>,
     pub password: Option<String>,
     pub role: Option<Role>,
+    pub assigned_room: Option<String>,
     pub active: Option<bool>,
 }
 
@@ -99,6 +104,8 @@ pub enum AccountError {
     PasswordTooLong,
     #[error("role is invalid")]
     InvalidRole,
+    #[error("assigned room is invalid")]
+    InvalidAssignedRoom,
     #[error("active flag is invalid")]
     InvalidActive,
     #[error("username is already taken")]
@@ -127,6 +134,7 @@ impl AccountError {
             | Self::PasswordTooShort
             | Self::PasswordTooLong
             | Self::InvalidRole
+            | Self::InvalidAssignedRoom
             | Self::InvalidActive => 400,
             Self::SelfProtected | Self::SelfDelete => 403,
             Self::NotFound => 404,
@@ -142,6 +150,7 @@ impl AccountError {
             | Self::PasswordTooShort
             | Self::PasswordTooLong
             | Self::InvalidRole
+            | Self::InvalidAssignedRoom
             | Self::InvalidActive => "account-invalid",
             Self::UsernameTaken => "username-taken",
             Self::NotFound => "account-not-found",
@@ -160,6 +169,7 @@ impl AccountError {
             Self::PasswordTooShort => "Password minimal 8 karakter.",
             Self::PasswordTooLong => "Password maksimal 200 karakter.",
             Self::InvalidRole => "Role tidak valid.",
+            Self::InvalidAssignedRoom => "Ruang ujian harus berupa angka.",
             Self::InvalidActive => "Status aktif tidak valid.",
             Self::UsernameTaken => "Username sudah dipakai.",
             Self::NotFound => "Akun tidak ditemukan.",
@@ -172,6 +182,24 @@ impl AccountError {
             Self::Storage | Self::Corrupt => "Terjadi kesalahan pada server.",
         }
     }
+}
+
+/// Normalizes and validates an optional numeric room assignment.
+/// Empty string means unrestricted (all rooms).
+pub fn validate_assigned_room(raw: &str) -> Result<String, AccountError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.len() > 10 || !trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(AccountError::InvalidAssignedRoom);
+    }
+    let normalized = trimmed.trim_start_matches('0');
+    Ok(if normalized.is_empty() {
+        "0".to_owned()
+    } else {
+        normalized.to_owned()
+    })
 }
 
 /// Normalizes and validates a username using the legacy rule:
@@ -236,6 +264,7 @@ mod tests {
             id: "id".to_owned(),
             username: "guru".to_owned(),
             role: Role::Teacher,
+            assigned_room: "1".to_owned(),
             active: true,
             created_at: "2026-11-15T00:00:00.000Z".to_owned(),
             updated_at: "2026-11-15T00:00:00.000Z".to_owned(),

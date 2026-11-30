@@ -81,6 +81,7 @@ async fn start(
             exam: &exam,
             student_name: "Siti Aminah",
             nisn,
+            exam_room: "1",
             client_id,
             now,
             new_id,

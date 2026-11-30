@@ -3,6 +3,7 @@
 	import BrandLogo from '#lib/components/BrandLogo.svelte';
 	import AdminLogin from './AdminLogin.svelte';
 	import { api } from '#lib/api/client.js';
+	import { DEFAULT_EXAM_ROOMS, normalizeExamRoom } from '#lib/exam-rooms.js';
 
 	let { data } = $props();
 
@@ -19,6 +20,7 @@
 	let newUsername = $state('');
 	let newPassword = $state('');
 	let newRole = $state('teacher');
+	let newAssignedRoom = $state('');
 	let creating = $state(false);
 	let createError = $state('');
 	let createNotice = $state('');
@@ -93,7 +95,8 @@
 				body: JSON.stringify({
 					username: newUsername,
 					password: newPassword,
-					role: newRole
+					role: newRole,
+					assignedRoom: newRole === 'teacher' ? normalizeExamRoom(newAssignedRoom) : ''
 				})
 			});
 			accounts = [...accounts, payload.account];
@@ -101,6 +104,7 @@
 			newUsername = '';
 			newPassword = '';
 			newRole = 'teacher';
+			newAssignedRoom = '';
 		} catch (error) {
 			createError = error instanceof Error ? error.message : 'Gagal membuat akun.';
 		} finally {
@@ -142,7 +146,7 @@
 
 	/**
 	 * @param {any} account
-	 * @param {{ active?: boolean, role?: string }} patch
+	 * @param {{ active?: boolean, role?: string, assignedRoom?: string }} patch
 	 */
 	async function patchAccount(account, patch) {
 		clearMessages();
@@ -174,6 +178,29 @@
 		const role = target.value;
 		if (role === account.role) return;
 		await patchAccount(account, { role });
+	}
+
+	/**
+	 * @param {any} account
+	 * @param {Event} event
+	 */
+	async function changeAssignedRoom(account, event) {
+		const target = /** @type {HTMLSelectElement} */ (event.currentTarget);
+		const assignedRoom = normalizeExamRoom(target.value);
+		if (assignedRoom === (account.assignedRoom || '')) return;
+		await patchAccount(account, { assignedRoom });
+		pageNotice = assignedRoom
+			? `Akun ${account.username} ditugaskan ke Ruang ${assignedRoom}.`
+			: `Akun ${account.username} kini dapat memantau semua ruang.`;
+	}
+
+	/** @param {string} current */
+	function roomOptionsFor(current) {
+		const normalized = normalizeExamRoom(current);
+		if (normalized && !DEFAULT_EXAM_ROOMS.includes(normalized)) {
+			return [...DEFAULT_EXAM_ROOMS, normalized].sort((a, b) => Number(a) - Number(b));
+		}
+		return DEFAULT_EXAM_ROOMS;
 	}
 
 	/** @param {any} account */
@@ -347,6 +374,26 @@
 								</select>
 							</div>
 						</div>
+						{#if newRole === 'teacher'}
+							<div>
+								<label for="newAssignedRoom" class="block text-xs font-semibold text-slate-600 mb-1"
+									>Ruang Tugas Pengawas</label
+								>
+								<select
+									id="newAssignedRoom"
+									bind:value={newAssignedRoom}
+									class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-indigo-500"
+								>
+									<option value="">Semua Ruang</option>
+									{#each DEFAULT_EXAM_ROOMS as room (room)}
+										<option value={room}>Ruang {room}</option>
+									{/each}
+								</select>
+								<p class="text-[11px] text-slate-400 mt-1">
+									Jika dipilih, akun pengawas ini hanya dapat melihat &amp; mengelola siswa di ruang tersebut.
+								</p>
+							</div>
+						{/if}
 						<div>
 							<label for="newPassword" class="block text-xs font-semibold text-slate-600 mb-1"
 								>Password (minimal 8 karakter)</label
@@ -391,6 +438,7 @@
 							<tr>
 								<th class="p-3">Username</th>
 								<th class="p-3">Role</th>
+								<th class="p-3">Ruang Tugas</th>
 								<th class="p-3">Status</th>
 								<th class="p-3">Diperbarui</th>
 								<th class="p-3 text-center">Aksi</th>
@@ -418,6 +466,25 @@
 											<option value="teacher">Teacher</option>
 											<option value="superadmin">Superadmin</option>
 										</select>
+									</td>
+									<td class="p-3">
+										{#if account.role === 'superadmin'}
+											<span class="px-2 py-1 rounded bg-slate-100 text-slate-500 font-semibold">
+												Semua Ruang
+											</span>
+										{:else}
+											<select
+												value={account.assignedRoom || ''}
+												onchange={(event) => changeAssignedRoom(account, event)}
+												aria-label={`Ruang tugas ${account.username}`}
+												class="px-2 py-1 border border-slate-300 rounded text-xs"
+											>
+												<option value="">Semua Ruang</option>
+												{#each roomOptionsFor(account.assignedRoom || '') as room (room)}
+													<option value={room}>Ruang {room}</option>
+												{/each}
+											</select>
+										{/if}
 									</td>
 									<td class="p-3">
 										<span
@@ -457,7 +524,7 @@
 							{/each}
 							{#if accounts.length === 0}
 								<tr>
-									<td colspan="5" class="p-6 text-center text-slate-500">
+									<td colspan="6" class="p-6 text-center text-slate-500">
 										Belum ada akun.
 									</td>
 								</tr>

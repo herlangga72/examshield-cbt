@@ -358,9 +358,10 @@ async fn extend<A: TeacherAuth>(
     Path(id): Path<String>,
     payload: Result<Json<Value>, JsonRejection>,
 ) -> Response {
-    if let Err(error) = guard(&api, &headers) {
-        return error.into_response();
-    }
+    let actor = match guard(&api, &headers) {
+        Ok(actor) => actor,
+        Err(error) => return error.into_response(),
+    };
 
     let Json(body) = match payload {
         Ok(payload) => payload,
@@ -373,6 +374,9 @@ async fn extend<A: TeacherAuth>(
     let reason = field_string(&body, "reason");
 
     let repository = AttemptRepository::new(api.store.clone());
+    if let Err(error) = ensure_room_access(&repository, &id, &actor).await {
+        return error.into_response();
+    }
     match repository.extend(&id, minutes, &reason, api.now()).await {
         Ok(result) => {
             dispatch_webhook(&api, &result.events);
@@ -388,11 +392,15 @@ async fn force_end<A: TeacherAuth>(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(error) = guard(&api, &headers) {
-        return error.into_response();
-    }
+    let actor = match guard(&api, &headers) {
+        Ok(actor) => actor,
+        Err(error) => return error.into_response(),
+    };
 
     let repository = AttemptRepository::new(api.store.clone());
+    if let Err(error) = ensure_room_access(&repository, &id, &actor).await {
+        return error.into_response();
+    }
     match repository.force_end(&id, api.now()).await {
         Ok(result) => {
             dispatch_webhook(&api, &result.events);
@@ -408,9 +416,10 @@ async fn teacher_unlock<A: TeacherAuth>(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(error) = guard(&api, &headers) {
-        return error.into_response();
-    }
+    let actor = match guard(&api, &headers) {
+        Ok(actor) => actor,
+        Err(error) => return error.into_response(),
+    };
 
     let repository = AttemptRepository::new(api.store.clone());
     // The pre-read only supplies the previous code to the rotation helper. The
@@ -420,6 +429,14 @@ async fn teacher_unlock<A: TeacherAuth>(
         Ok(attempt) => attempt,
         Err(error) => return repository_failure(error, api.webhook.as_ref()),
     };
+    if let Some(room) = actor.scoped_room() {
+        if previous
+            .as_ref()
+            .is_some_and(|attempt| attempt.exam_room != room)
+        {
+            return TeacherApiError::forbidden_room().into_response();
+        }
+    }
     let code = api.rotated_code(
         previous
             .as_ref()
@@ -441,15 +458,24 @@ async fn unlock_code<A: TeacherAuth>(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(error) = guard(&api, &headers) {
-        return error.into_response();
-    }
+    let actor = match guard(&api, &headers) {
+        Ok(actor) => actor,
+        Err(error) => return error.into_response(),
+    };
 
     let repository = AttemptRepository::new(api.store.clone());
     let previous = match repository.get(&id).await {
         Ok(attempt) => attempt,
         Err(error) => return repository_failure(error, api.webhook.as_ref()),
     };
+    if let Some(room) = actor.scoped_room() {
+        if previous
+            .as_ref()
+            .is_some_and(|attempt| attempt.exam_room != room)
+        {
+            return TeacherApiError::forbidden_room().into_response();
+        }
+    }
     let code = api.rotated_code(
         previous
             .as_ref()
@@ -475,7 +501,10 @@ async fn unlock_code<A: TeacherAuth>(
 /// A forged cross-origin request is rejected before the account directory is
 /// consulted. A same-origin request with no valid session gets the documented
 /// teacher 401.
-fn guard<A: TeacherAuth>(api: &TeacherApi<A>, headers: &HeaderMap) -> Result<(), TeacherApiError> {
+fn guard<A: TeacherAuth>(
+    api: &TeacherApi<A>,
+    headers: &HeaderMap,
+) -> Result<SessionUser, TeacherApiError> {
     check_csrf(api, headers)?;
 
     let actor = api.auth.resolve_actor(headers).map_err(|_| {
@@ -483,8 +512,26 @@ fn guard<A: TeacherAuth>(api: &TeacherApi<A>, headers: &HeaderMap) -> Result<(),
         TeacherApiError::internal()
     })?;
     require_teacher(actor.as_ref())
-        .map(|_| ())
+        .cloned()
         .map_err(|_| TeacherApiError::teacher_required())
+}
+
+async fn ensure_room_access(
+    repository: &AttemptRepository,
+    attempt_id: &str,
+    actor: &SessionUser,
+) -> Result<(), TeacherApiError> {
+    let Some(room) = actor.scoped_room() else {
+        return Ok(());
+    };
+    let existing = repository
+        .get(attempt_id)
+        .await
+        .map_err(|_| TeacherApiError::internal())?;
+    if existing.is_some_and(|attempt| attempt.exam_room != room) {
+        return Err(TeacherApiError::forbidden_room());
+    }
+    Ok(())
 }
 
 fn check_csrf<A: TeacherAuth>(
@@ -526,6 +573,7 @@ pub struct TeacherAttemptBody {
     pub subject: String,
     pub student_name: String,
     pub nisn: String,
+    pub exam_room: String,
     pub status: AttemptStatus,
     pub deadline: i64,
     pub remaining_seconds: i64,
@@ -556,6 +604,7 @@ impl TeacherAttemptBody {
             subject: attempt.subject.clone(),
             student_name: attempt.student_name.clone(),
             nisn: attempt.nisn.clone(),
+            exam_room: attempt.exam_room.clone(),
             status: effective_status(attempt, now),
             deadline: attempt.deadline,
             remaining_seconds: remaining_seconds(attempt, now),
@@ -610,6 +659,14 @@ impl TeacherApiError {
 
     fn teacher_required() -> Self {
         Self::new(StatusCode::UNAUTHORIZED, "Akses guru diperlukan.", None)
+    }
+
+    fn forbidden_room() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "Akses ditolak: siswa ini berada di ruang ujian lain.",
+            Some("room-forbidden"),
+        )
     }
 
     fn invalid_json() -> Self {

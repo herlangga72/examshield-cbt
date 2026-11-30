@@ -6,11 +6,13 @@
 
 use rand_core::{OsRng, RngCore};
 
-use super::{validate_username, Account, AccountError, AccountPatch, NewAccount};
+use super::{
+    validate_assigned_room, validate_username, Account, AccountError, AccountPatch, NewAccount,
+};
 use crate::auth::{password, AccountRecord, Role};
 use crate::storage::{Row, SqlValue, StorageError, Store, Transaction, TransactionMode};
 
-const SELECT_COLUMNS: &str = "SELECT id, username, password_hash, role, active, \
+const SELECT_COLUMNS: &str = "SELECT id, username, password_hash, role, assigned_room, active, \
                               session_version, created_at, updated_at FROM accounts";
 
 /// Outcome of a conditional password-hash upgrade.
@@ -125,6 +127,7 @@ impl AccountRepository {
     /// uniqueness check and insert.
     pub async fn create(&self, new: NewAccount) -> Result<Account, AccountError> {
         let username = validate_username(&new.username)?;
+        let assigned_room = validate_assigned_room(&new.assigned_room)?;
         validate_new_password(&new.password)?;
         let password_hash =
             password::hash_password(&new.password).map_err(|_| AccountError::Storage)?;
@@ -142,6 +145,7 @@ impl AccountRepository {
             &username,
             &password_hash,
             new.role,
+            &assigned_room,
             new.active,
         )
         .await;
@@ -167,6 +171,10 @@ impl AccountRepository {
             Some(username) => Some(validate_username(username)?),
             None => None,
         };
+        let new_assigned_room = match patch.assigned_room.as_deref() {
+            Some(room) => Some(validate_assigned_room(room)?),
+            None => None,
+        };
         let new_hash = match patch.password.as_deref() {
             Some(value) => {
                 validate_new_password(value)?;
@@ -181,8 +189,16 @@ impl AccountRepository {
             .await
             .map_err(storage_error)?;
 
-        let result =
-            update_in_transaction(&transaction, id, actor_id, &patch, new_username, new_hash).await;
+        let result = update_in_transaction(
+            &transaction,
+            id,
+            actor_id,
+            &patch,
+            new_username,
+            new_assigned_room,
+            new_hash,
+        )
+        .await;
 
         commit_or_rollback(transaction, result).await
     }
@@ -249,6 +265,7 @@ async fn create_in_transaction(
     username: &str,
     password_hash: &str,
     role: Role,
+    assigned_room: &str,
     active: bool,
 ) -> Result<Account, AccountError> {
     let existing = transaction
@@ -264,13 +281,14 @@ async fn create_in_transaction(
 
     let inserted = transaction
         .execute(
-            "INSERT INTO accounts (id, username, password_hash, role, active) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO accounts (id, username, password_hash, role, assigned_room, active) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             &[
                 SqlValue::Text(id.to_owned()),
                 SqlValue::Text(username.to_owned()),
                 SqlValue::Text(password_hash.to_owned()),
                 SqlValue::Text(role.as_str().to_owned()),
+                SqlValue::Text(assigned_room.to_owned()),
                 SqlValue::Integer(i64::from(active)),
             ],
         )
@@ -300,6 +318,7 @@ async fn update_in_transaction(
     actor_id: &str,
     patch: &AccountPatch,
     new_username: Option<String>,
+    new_assigned_room: Option<String>,
     new_hash: Option<String>,
 ) -> Result<Account, AccountError> {
     let existing = load_stored(transaction, id)
@@ -357,18 +376,20 @@ async fn update_in_transaction(
         username_changed || password_changed || role_changed || active_changed;
 
     let username = new_username.unwrap_or_else(|| existing.public.username.clone());
+    let assigned_room = new_assigned_room.unwrap_or_else(|| existing.public.assigned_room.clone());
     let password_hash = new_hash.unwrap_or_else(|| existing.password_hash.clone());
     let session_version = existing.session_version + i64::from(bump_session_version);
 
     let updated = transaction
         .execute(
             "UPDATE accounts SET username = ?1, password_hash = ?2, role = ?3, \
-             active = ?4, session_version = ?5, \
-             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?6",
+             assigned_room = ?4, active = ?5, session_version = ?6, \
+             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?7",
             &[
                 SqlValue::Text(username),
                 SqlValue::Text(password_hash),
                 SqlValue::Text(next_role.as_str().to_owned()),
+                SqlValue::Text(assigned_room),
                 SqlValue::Integer(i64::from(next_active)),
                 SqlValue::Integer(session_version),
                 SqlValue::Text(id.to_owned()),
@@ -560,6 +581,7 @@ impl StoredAccount {
                 id: text(row, "id")?,
                 username: text(row, "username")?,
                 role,
+                assigned_room: row.text("assigned_room").unwrap_or("").to_owned(),
                 active,
                 created_at: text(row, "created_at")?,
                 updated_at: text(row, "updated_at")?,
@@ -574,6 +596,7 @@ impl StoredAccount {
             id: self.public.id,
             username: self.public.username,
             role: self.public.role,
+            assigned_room: self.public.assigned_room,
             active: self.public.active,
             session_version: self.session_version,
             password_hash: self.password_hash,

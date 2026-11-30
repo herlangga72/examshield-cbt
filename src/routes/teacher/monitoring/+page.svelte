@@ -5,6 +5,16 @@
 	import { formatDuration } from '#lib/exam-timer.js';
 	import { nextPollDelay, POLLING_POLICY } from '#lib/polling.js';
 	import { pollRevisionFeed, REVISION_PAGE_LIMIT } from '#lib/revision-feed.js';
+	import {
+		ROOM_FILTER_ALL,
+		ROOM_FILTER_UNASSIGNED,
+		countAttemptsByRoom,
+		filterAttemptsByRoom,
+		listMonitoringRooms,
+		normalizeExamRoom,
+		parseRoomQueryParam,
+		roomLabel
+	} from '#lib/exam-rooms.js';
 	import ExtendTimeModal from '#lib/components/ExtendTimeModal.svelte';
 
 	let { data } = $props();
@@ -28,10 +38,37 @@
 	let lastFullSync = 0;
 	/** @type {ReturnType<typeof setTimeout> | null} */
 	let pollTimer = null;
+	// svelte-ignore state_referenced_locally
+	let selectedRoom = $state(data.initialRoom || ROOM_FILTER_ALL);
 	let pollFailures = 0;
 	let mounted = false;
-	const activeCount = $derived(attempts.filter((attempt) => !isExpired(attempt)).length);
-	const expiredCount = $derived(attempts.filter((attempt) => isExpired(attempt)).length);
+	const assignedRoom = $derived(
+		data.user?.role === 'teacher' ? normalizeExamRoom(data.user?.assignedRoom) : ''
+	);
+	const isRoomLocked = $derived(Boolean(assignedRoom));
+	const effectiveRoom = $derived(isRoomLocked ? assignedRoom : selectedRoom);
+	const rooms = $derived(listMonitoringRooms(attempts));
+	const roomCounts = $derived(countAttemptsByRoom(attempts));
+	const unassignedCount = $derived(roomCounts[ROOM_FILTER_UNASSIGNED] || 0);
+	const visibleAttempts = $derived(filterAttemptsByRoom(attempts, effectiveRoom));
+	const activeCount = $derived(visibleAttempts.filter((attempt) => !isExpired(attempt)).length);
+	const expiredCount = $derived(visibleAttempts.filter((attempt) => isExpired(attempt)).length);
+	const lockedCount = $derived(visibleAttempts.filter((attempt) => isLocked(attempt)).length);
+	const selectedRoomTitle = $derived(roomLabel(effectiveRoom));
+
+	/** @param {string} room */
+	function selectRoom(room) {
+		if (isRoomLocked) return;
+		selectedRoom = room;
+		if (typeof window === 'undefined') return;
+		const url = new URL(window.location.href);
+		if (room === ROOM_FILTER_ALL) {
+			url.searchParams.delete('room');
+		} else {
+			url.searchParams.set('room', room);
+		}
+		window.history.replaceState({}, '', url);
+	}
 
 	const OPEN_WINDOW_MS = 12 * 60 * 60 * 1000;
 
@@ -244,27 +281,41 @@
 			}
 		}
 
+		function onPopState() {
+			selectedRoom = parseRoomQueryParam(new URLSearchParams(window.location.search).get('room'));
+		}
+
 		document.addEventListener('visibilitychange', onVisibilityChange);
+		window.addEventListener('popstate', onPopState);
 		return () => {
 			mounted = false;
 			clearInterval(clock);
 			if (pollTimer !== null) clearTimeout(pollTimer);
 			document.removeEventListener('visibilitychange', onVisibilityChange);
+			window.removeEventListener('popstate', onPopState);
 		};
 	});
 </script>
 
 <svelte:head>
-	<title>Pengawasan - ExamShield Teacher</title>
+	<title>
+		{effectiveRoom === ROOM_FILTER_ALL ? 'Pengawasan' : `Pengawasan ${selectedRoomTitle}`} - ExamShield Teacher
+	</title>
 </svelte:head>
 
 <div class="space-y-5">
 	<div class="flex flex-wrap items-start justify-between gap-3">
 		<div>
-			<h1 class="text-xl sm:text-2xl font-bold text-slate-800">Pengawasan Langsung</h1>
+			<h1 class="text-xl sm:text-2xl font-bold text-slate-800">
+				Pengawasan Langsung
+				{#if effectiveRoom !== ROOM_FILTER_ALL}
+					<span class="text-indigo-600">({selectedRoomTitle})</span>
+				{/if}
+			</h1>
 			<p class="text-sm text-slate-500">
-				{activeCount} sesi aktif{expiredCount > 0 ? `, ${expiredCount} waktu habis` : ''}. Diperbarui
-				otomatis, {POLLING_POLICY.teacherActiveMs / 1000} detik saat halaman aktif.
+				{activeCount} sesi aktif{lockedCount > 0 ? `, ${lockedCount} terkunci` : ''}{expiredCount > 0
+					? `, ${expiredCount} waktu habis`
+					: ''}. Diperbarui otomatis, {POLLING_POLICY.teacherActiveMs / 1000} detik saat halaman aktif.
 			</p>
 		</div>
 		<button
@@ -275,6 +326,88 @@
 			<i class="fas fa-rotate me-1 {loading ? 'fa-spin' : ''}"></i> Muat Ulang
 		</button>
 	</div>
+
+	{#if isRoomLocked}
+		<div
+			class="bg-indigo-50 border border-indigo-200 rounded-xl px-4 py-3 flex items-center justify-between gap-2 text-xs text-indigo-800"
+		>
+			<div class="flex items-center gap-2 font-semibold">
+				<i class="fas fa-door-open text-indigo-600"></i>
+				<span>Dashboard Khusus {selectedRoomTitle}</span>
+			</div>
+			<span class="text-indigo-600">Ditugaskan oleh Superadmin</span>
+		</div>
+	{:else}
+		<!-- Per-room monitoring dashboard selector -->
+		<nav
+			aria-label="Pilih dashboard ruang ujian"
+			class="bg-white border border-slate-200 rounded-xl p-2 flex flex-wrap gap-1.5"
+		>
+			<button
+				type="button"
+				onclick={() => selectRoom(ROOM_FILTER_ALL)}
+				aria-pressed={effectiveRoom === ROOM_FILTER_ALL}
+				class="min-h-10 px-3 py-1.5 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1.5 {effectiveRoom ===
+				ROOM_FILTER_ALL
+					? 'bg-indigo-600 text-white shadow-sm'
+					: 'bg-slate-50 text-slate-700 hover:bg-slate-100'}"
+			>
+				<span>Semua Ruang</span>
+				<span
+					class="px-1.5 py-0.5 rounded-full text-[10px] font-bold {effectiveRoom === ROOM_FILTER_ALL
+						? 'bg-indigo-500 text-white'
+						: 'bg-slate-200 text-slate-700'}"
+				>
+					{attempts.length}
+				</span>
+			</button>
+
+			{#each rooms as room (room)}
+				{@const count = roomCounts[room] || 0}
+				{@const active = effectiveRoom === room}
+				<button
+					type="button"
+					onclick={() => selectRoom(room)}
+					aria-pressed={active}
+					class="min-h-10 px-3 py-1.5 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1.5 {active
+						? 'bg-indigo-600 text-white shadow-sm'
+						: 'bg-slate-50 text-slate-700 hover:bg-slate-100'}"
+				>
+					<span>Ruang {room}</span>
+					<span
+						class="px-1.5 py-0.5 rounded-full text-[10px] font-bold {active
+							? 'bg-indigo-500 text-white'
+							: count > 0
+								? 'bg-emerald-100 text-emerald-700'
+								: 'bg-slate-200 text-slate-500'}"
+					>
+						{count}
+					</span>
+				</button>
+			{/each}
+
+			{#if unassignedCount > 0 || effectiveRoom === ROOM_FILTER_UNASSIGNED}
+				{@const active = effectiveRoom === ROOM_FILTER_UNASSIGNED}
+				<button
+					type="button"
+					onclick={() => selectRoom(ROOM_FILTER_UNASSIGNED)}
+					aria-pressed={active}
+					class="min-h-10 px-3 py-1.5 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1.5 {active
+						? 'bg-indigo-600 text-white shadow-sm'
+						: 'bg-slate-50 text-slate-700 hover:bg-slate-100'}"
+				>
+					<span>Tanpa Ruang</span>
+					<span
+						class="px-1.5 py-0.5 rounded-full text-[10px] font-bold {active
+							? 'bg-indigo-500 text-white'
+							: 'bg-amber-100 text-amber-700'}"
+					>
+						{unassignedCount}
+					</span>
+				</button>
+			{/if}
+		</nav>
+	{/if}
 
 	{#if error}
 		<div class="rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-sm font-medium p-3">
@@ -291,22 +424,29 @@
 		Terakhir diperbarui: {lastUpdated.toLocaleTimeString('id-ID')}
 	</div>
 
-	{#if attempts.length === 0}
+	{#if visibleAttempts.length === 0}
 		<div class="bg-white border border-slate-200 rounded-xl p-10 text-center">
 			<i class="fas fa-user-clock text-3xl text-slate-300 mb-3"></i>
 			<p class="text-sm text-slate-500">
-				Belum ada siswa yang sedang mengerjakan. Halaman ini akan terisi otomatis.
+				{#if effectiveRoom === ROOM_FILTER_ALL}
+					Belum ada siswa yang sedang mengerjakan. Halaman ini akan terisi otomatis.
+				{:else}
+					Belum ada siswa yang sedang mengerjakan di {selectedRoomTitle}. Halaman ini akan terisi otomatis.
+				{/if}
 			</p>
 		</div>
 	{:else}
 		<!-- Mobile cards -->
 		<div class="md:hidden space-y-2">
-			{#each attempts as attempt (attempt.id)}
+			{#each visibleAttempts as attempt (attempt.id)}
+				{@const room = normalizeExamRoom(attempt.examRoom)}
 				<div class="bg-white border border-slate-200 rounded-xl p-3 space-y-2">
 					<div class="flex justify-between items-start gap-2">
 						<div class="min-w-0">
 							<p class="font-bold text-slate-800 text-sm truncate">{attempt.studentName}</p>
-							<p class="text-xs text-slate-500">NISN {attempt.nisn} &middot; {attempt.subject}</p>
+							<p class="text-xs text-slate-500">
+								{attempt.nisn} &middot; {room ? `Ruang ${room}` : 'Tanpa Ruang'} &middot; {attempt.subject}
+							</p>
 						</div>
 						<div class="text-right shrink-0">
 							<span class="text-xs font-mono font-bold {remainingClass(attempt)}">
@@ -397,7 +537,8 @@
 				<thead class="bg-slate-100 uppercase text-[10px] text-slate-500 font-semibold border-b">
 					<tr>
 						<th class="p-3">Siswa</th>
-						<th class="p-3">NISN</th>
+						<th class="p-3">No. Peserta</th>
+						<th class="p-3">Ruang</th>
 						<th class="p-3">Mapel</th>
 						<th class="p-3">Sisa Waktu</th>
 						<th class="p-3">Status</th>
@@ -409,10 +550,20 @@
 					</tr>
 				</thead>
 				<tbody class="divide-y divide-slate-200">
-					{#each attempts as attempt (attempt.id)}
+					{#each visibleAttempts as attempt (attempt.id)}
+						{@const room = normalizeExamRoom(attempt.examRoom)}
 						<tr class="hover:bg-slate-50">
 							<td class="p-3 font-bold text-slate-800">{attempt.studentName}</td>
 							<td class="p-3 font-mono">{attempt.nisn}</td>
+							<td class="p-3">
+								{#if room}
+									<span class="px-2 py-1 rounded bg-indigo-50 text-indigo-700 font-semibold">
+										Ruang {room}
+									</span>
+								{:else}
+									<span class="text-slate-300">-</span>
+								{/if}
+							</td>
 							<td class="p-3">{attempt.subject}</td>
 							<td class="p-3 font-mono font-bold {remainingClass(attempt)}">
 								{isExpired(attempt) ? 'Waktu Habis' : remaining(attempt)}

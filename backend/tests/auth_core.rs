@@ -38,6 +38,7 @@ fn account(
         id: id.to_owned(),
         username: username.to_owned(),
         role,
+        assigned_room: String::new(),
         active,
         session_version,
         password_hash: test_hash().to_owned(),
@@ -147,6 +148,7 @@ fn verify_login_returns_the_user_for_a_valid_active_account() {
             id: "acct-1".to_owned(),
             username: "contract-guru".to_owned(),
             role: Role::Teacher,
+            assigned_room: String::new(),
         })
     );
     assert!(!result.used_dummy_hash);
@@ -635,6 +637,7 @@ fn user(role: Role) -> SessionUser {
         id: "acct-1".to_owned(),
         username: "contract".to_owned(),
         role,
+        assigned_room: String::new(),
     }
 }
 

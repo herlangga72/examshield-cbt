@@ -1,26 +1,41 @@
 <script>
 	import LoginPanel from './LoginPanel.svelte';
 
-	/** @type {{ onSubmit: (student: { name: string, nisn: string }) => void }} */
+	/** @type {{ onSubmit: (student: { name: string, nisn: string, room: string }) => void }} */
 	let { onSubmit } = $props();
 
 	let name = $state('');
 	let nisn = $state('');
+	let room = $state('');
 	let error = $state('');
+
+	/** @param {Event & { currentTarget: HTMLInputElement }} event */
+	function handleRoomInput(event) {
+		const digits = event.currentTarget.value.replace(/\D+/g, '').slice(0, 10);
+		room = digits;
+		if (event.currentTarget.value !== digits) {
+			event.currentTarget.value = digits;
+		}
+	}
 
 	/** @param {SubmitEvent} event */
 	function submit(event) {
 		event.preventDefault();
 		const cleanName = name.trim();
 		const cleanNisn = nisn.trim();
+		const cleanRoom = room.replace(/\D+/g, '').trim();
 
-		if (!cleanName || !cleanNisn) {
-			error = 'Nama lengkap dan NISN wajib diisi.';
+		if (!cleanName || !cleanNisn || !cleanRoom) {
+			error = 'Nama lengkap, nomor peserta, dan ruang ujian wajib diisi.';
+			return;
+		}
+		if (!/^\d+$/.test(cleanRoom)) {
+			error = 'Ruang ujian hanya boleh berisi angka.';
 			return;
 		}
 
 		error = '';
-		onSubmit({ name: cleanName, nisn: cleanNisn });
+		onSubmit({ name: cleanName, nisn: cleanNisn, room: cleanRoom });
 	}
 </script>
 
@@ -49,16 +64,35 @@
 
 			<div>
 				<label for="inputStudentNisn" class="block text-xs font-semibold text-slate-600 uppercase mb-1"
-					>NISN / Nomor Ujian</label
+					>Nomor Peserta / NISN</label
 				>
 				<input
 					type="text"
 					id="inputStudentNisn"
 					bind:value={nisn}
 					required
-					inputmode="numeric"
+					inputmode="text"
 					autocomplete="off"
-					placeholder="Contoh: 12345678"
+					placeholder="Contoh: XII-TKJ-01 atau 12345678"
+					class="w-full px-4 py-2.5 rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 outline-none transition text-base sm:text-sm"
+				/>
+			</div>
+
+			<div>
+				<label for="inputStudentRoom" class="block text-xs font-semibold text-slate-600 uppercase mb-1"
+					>Ruang Ujian</label
+				>
+				<input
+					type="text"
+					id="inputStudentRoom"
+					value={room}
+					oninput={handleRoomInput}
+					required
+					inputmode="numeric"
+					pattern="[0-9]*"
+					maxlength="10"
+					autocomplete="off"
+					placeholder="Contoh: 1 (angka saja)"
 					class="w-full px-4 py-2.5 rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 outline-none transition text-base sm:text-sm"
 				/>
 			</div>

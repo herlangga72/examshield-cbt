@@ -86,6 +86,7 @@ pub struct AccountRecord {
     pub id: String,
     pub username: String,
     pub role: Role,
+    pub assigned_room: String,
     pub active: bool,
     pub session_version: i64,
     pub password_hash: String,
@@ -97,16 +98,32 @@ impl AccountRecord {
             id: self.id,
             username: self.username,
             role: self.role,
+            assigned_room: self.assigned_room,
         }
     }
 }
 
 /// Safe user projection returned by `POST /api/login` and `GET /api/session`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SessionUser {
     pub id: String,
     pub username: String,
     pub role: Role,
+    #[serde(default)]
+    pub assigned_room: String,
+}
+
+impl SessionUser {
+    /// Returns the exam room this account is restricted to, or `None` when the
+    /// account can access all rooms (superadmin or unrestricted teacher).
+    pub fn scoped_room(&self) -> Option<&str> {
+        if self.role == Role::Teacher && !self.assigned_room.is_empty() {
+            Some(&self.assigned_room)
+        } else {
+            None
+        }
+    }
 }
 
 /// Persistence boundary implemented by the account repository (Task C2).

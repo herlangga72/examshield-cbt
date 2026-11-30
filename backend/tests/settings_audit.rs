@@ -81,6 +81,7 @@ fn teacher_user() -> SessionUser {
         id: "teacher-1".to_owned(),
         username: "guru".to_owned(),
         role: Role::Teacher,
+        assigned_room: String::new(),
     }
 }
 
@@ -89,6 +90,7 @@ fn superadmin_user() -> SessionUser {
         id: "admin-1".to_owned(),
         username: "admin".to_owned(),
         role: Role::Superadmin,
+        assigned_room: String::new(),
     }
 }
 

@@ -113,6 +113,7 @@ test('admin load memakai GET /api/admin/bootstrap dan hanya meneruskan field ama
 				id: 'acc_1',
 				username: 'guru',
 				role: 'teacher',
+				assignedRoom: '',
 				active: true,
 				createdAt: '2026-11-15T00:00:00.000Z',
 				updatedAt: '2026-11-15T00:00:00.000Z'
@@ -356,7 +357,8 @@ test('monitoring load memakai GET /api/teacher/monitoring dengan attempt yang di
 		examId: 'exam_1',
 		subject: 'Matematika',
 		studentName: 'Siswa Satu',
-		nisn: '0001',
+		nisn: 'XII-TKJ-01',
+		examRoom: '3',
 		status: 'active',
 		deadline: 1760000000000,
 		remainingSeconds: 120,
@@ -393,7 +395,7 @@ test('monitoring load memakai GET /api/teacher/monitoring dengan attempt yang di
 		passwordHash: _passwordHash,
 		...allowed
 	} = attempt;
-	assert.deepEqual(data, { active: [allowed], serverNow: 1760000000000 });
+	assert.deepEqual(data, { active: [allowed], serverNow: 1760000000000, initialRoom: 'all' });
 	assert.doesNotMatch(JSON.stringify(data), /device-secret|argon2/);
 });
 

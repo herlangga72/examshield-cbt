@@ -119,12 +119,13 @@ export async function createExamViaBrowser(page, exam) {
  * Walks the student UI: identity, exam card, optional wrong PIN, correct PIN.
  *
  * @param {import('@playwright/test').Page} page
- * @param {{ name: string, nisn: string, subject: string, pin: string, wrongPin?: string }} student
+ * @param {{ name: string, nisn: string, room?: string, subject: string, pin: string, wrongPin?: string }} student
  */
 export async function startStudentExam(page, student) {
 	await page.goto('/');
 	await page.locator('#inputStudentName').fill(student.name);
 	await page.locator('#inputStudentNisn').fill(student.nisn);
+	await page.locator('#inputStudentRoom').fill(student.room ?? '1');
 	await page.getByRole('button', { name: 'Lanjutkan ke Daftar Mapel' }).click();
 	await expect(page.getByRole('heading', { name: 'Pilih Mata Pelajaran' })).toBeVisible();
 

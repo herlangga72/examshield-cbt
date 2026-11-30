@@ -87,13 +87,14 @@ fn registered_migrations_match_committed_files() {
 
     assert_eq!(
         migrations.len(),
-        4,
+        5,
         "all committed migrations are registered"
     );
     assert_eq!(migrations[0].version, "0001_initial");
     assert_eq!(migrations[1].version, "0002_rate_limits");
     assert_eq!(migrations[2].version, "0003_monitoring_revision");
     assert_eq!(migrations[3].version, "0004_nullable_legacy_logs");
+    assert_eq!(migrations[4].version, "0005_exam_room");
     assert_eq!(
         migrations[1].version,
         rate_limit::SCHEMA_VERSION,
@@ -126,6 +127,8 @@ fn registered_migrations_match_committed_files() {
     assert!(migrations[3].sql.contains("attempt_id        TEXT CHECK"));
     assert!(migrations[3].sql.contains("logs_reject_update"));
     assert!(migrations[3].sql.contains("logs_reject_delete"));
+    assert!(migrations[4].sql.contains("ADD COLUMN exam_room"));
+    assert!(migrations[4].sql.contains("idx_attempts_exam_room_status"));
 }
 
 #[tokio::test]
@@ -215,6 +218,7 @@ async fn upgrade_from_0001_applies_pending_migrations() {
             "0002_rate_limits".to_owned(),
             "0003_monitoring_revision".to_owned(),
             "0004_nullable_legacy_logs".to_owned(),
+            "0005_exam_room".to_owned(),
         ],
         "only the pending migrations are applied, in order"
     );
@@ -265,6 +269,7 @@ async fn upgrade_from_0002_applies_only_0003() {
         vec![
             "0003_monitoring_revision".to_owned(),
             "0004_nullable_legacy_logs".to_owned(),
+            "0005_exam_room".to_owned(),
         ]
     );
     assert_eq!(upgraded.already_applied, 2);
@@ -309,7 +314,10 @@ async fn upgrade_from_0003_applies_only_0004_and_preserves_every_audit_field() {
 
     assert_eq!(
         upgraded.applied,
-        vec!["0004_nullable_legacy_logs".to_owned()]
+        vec![
+            "0004_nullable_legacy_logs".to_owned(),
+            "0005_exam_room".to_owned(),
+        ]
     );
     assert_eq!(upgraded.already_applied, 3);
 
@@ -672,6 +680,7 @@ async fn modified_0002_content_with_same_version_is_rejected() {
         },
         migrations[2],
         migrations[3],
+        migrations[4],
     ];
     let error = run_migrations(&store, &edited)
         .await
@@ -700,6 +709,7 @@ async fn modified_0003_content_with_same_version_is_rejected() {
             sql: "CREATE TABLE monitoring_revision (id INTEGER PRIMARY KEY);\n-- edited after apply\n",
         },
         migrations[3],
+        migrations[4],
     ];
     let error = run_migrations(&store, &edited)
         .await

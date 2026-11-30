@@ -1,3 +1,5 @@
+import { parseRoomQueryParam } from '#lib/exam-rooms.js';
+
 /** @param {unknown} value */
 function asString(value) {
 	return typeof value === 'string' ? value : '';
@@ -29,6 +31,7 @@ function toTeacherAttempt(value) {
 		subject: asString(attempt.subject),
 		studentName: asString(attempt.studentName),
 		nisn: asString(attempt.nisn),
+		examRoom: asString(attempt.examRoom),
 		status: asStatus(attempt.status),
 		deadline: asNumber(attempt.deadline),
 		remainingSeconds: asNumber(attempt.remainingSeconds),
@@ -53,8 +56,8 @@ function toTeacherAttempt(value) {
 }
 
 /**
- * @typedef {{ id:string, examId:string, subject:string, studentName:string, nisn:string, status:string, deadline:number, remainingSeconds:number, violations:number, strikes:number, unlockCount:number, extensionCount:number, endedAt:string|null, exitReason:string|null, startedAt:string, createdAt:string, updatedAt:string, resumeCount:number, extendedMs:number, lastExtendedAt:string|null, lastExtensionReason:string|null, locked:boolean, unlockCode:string|null, lastViolationAt:string|null, lastViolationReason:string|null }} TeacherAttempt
- * @typedef {{ active:TeacherAttempt[], serverNow:number }} MonitoringData
+ * @typedef {{ id:string, examId:string, subject:string, studentName:string, nisn:string, examRoom:string, status:string, deadline:number, remainingSeconds:number, violations:number, strikes:number, unlockCount:number, extensionCount:number, endedAt:string|null, exitReason:string|null, startedAt:string, createdAt:string, updatedAt:string, resumeCount:number, extendedMs:number, lastExtendedAt:string|null, lastExtensionReason:string|null, locked:boolean, unlockCode:string|null, lastViolationAt:string|null, lastViolationReason:string|null }} TeacherAttempt
+ * @typedef {{ active:TeacherAttempt[], serverNow:number, initialRoom:string }} MonitoringData
  */
 
 /**
@@ -64,7 +67,8 @@ function toTeacherAttempt(value) {
  * @type {import('./$types').PageLoad}
  * @returns {Promise<MonitoringData>}
  */
-export async function load({ fetch }) {
+export async function load({ fetch, url }) {
+	const initialRoom = parseRoomQueryParam(url?.searchParams?.get('room'));
 	try {
 		const response = await fetch('/api/teacher/monitoring', {
 			method: 'GET',
@@ -73,7 +77,7 @@ export async function load({ fetch }) {
 
 		if (!response.ok) {
 			console.warn(`[examshield] Monitoring guru tidak dapat dimuat (HTTP ${response.status}).`);
-			return { active: [], serverNow: Date.now() };
+			return { active: [], serverNow: Date.now(), initialRoom };
 		}
 
 		const payload = await response.json().catch(() => null);
@@ -81,9 +85,9 @@ export async function load({ fetch }) {
 		const rawActive = Array.isArray(payload?.active) ? payload.active : [];
 		const active = rawActive.map(toTeacherAttempt).filter((attempt) => attempt !== null);
 
-		return { active, serverNow: asNumber(payload?.serverNow) };
+		return { active, serverNow: asNumber(payload?.serverNow), initialRoom };
 	} catch {
 		console.warn('[examshield] Monitoring guru tidak dapat dimuat (jaringan).');
-		return { active: [], serverNow: Date.now() };
+		return { active: [], serverNow: Date.now(), initialRoom };
 	}
 }

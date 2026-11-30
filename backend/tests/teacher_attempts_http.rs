@@ -162,6 +162,7 @@ fn user(id: &str, username: &str, role: Role) -> SessionUser {
         id: id.to_owned(),
         username: username.to_owned(),
         role,
+        assigned_room: String::new(),
     }
 }
 
@@ -216,6 +217,7 @@ fn account(active: bool, session_version: i64) -> AccountRecord {
         id: "teacher-1".to_owned(),
         username: "guru".to_owned(),
         role: Role::Teacher,
+        assigned_room: String::new(),
         active,
         session_version,
         password_hash: String::new(),
@@ -460,11 +462,12 @@ fn sorted_keys(value: &Value) -> Vec<&str> {
     keys
 }
 
-const TEACHER_ATTEMPT_KEYS: [&str; 25] = [
+const TEACHER_ATTEMPT_KEYS: [&str; 26] = [
     "createdAt",
     "deadline",
     "endedAt",
     "examId",
+    "examRoom",
     "exitReason",
     "extendedMs",
     "extensionCount",
@@ -1226,4 +1229,99 @@ async fn concurrent_teacher_unlocks_do_not_lose_counters_or_audit_rows() {
     assert_eq!(final_code.len(), 6);
     assert_eq!(log_count(&fixture.store, ATTEMPT, "unlock").await, 2);
     assert_eq!(total_log_count(&fixture.store, ATTEMPT).await, 2);
+}
+
+#[tokio::test]
+async fn room_assigned_teacher_cannot_manage_attempts_in_other_rooms() {
+    let fixture = Fixture::new().await;
+    fixture
+        .seed("active", BASE + 60_000, 3, Some(OLD_CODE))
+        .await;
+    fixture
+        .store
+        .execute(
+            "UPDATE attempts SET exam_room = '1' WHERE id = ?1",
+            &[SqlValue::Text(ATTEMPT.to_owned())],
+        )
+        .await
+        .expect("assign attempt to room 1");
+    fixture.clock.set(BASE + 1_000);
+
+    // Teacher assigned to room 2 is blocked with 403 on every mutation.
+    let mut room2_teacher = account(true, 0);
+    room2_teacher.assigned_room = "2".to_owned();
+    let (app, token) = signed_app(
+        &fixture,
+        MemoryDirectory::with([room2_teacher.clone()]),
+        &room2_teacher,
+    );
+    let (status, _, body) = send(
+        app,
+        session_request(
+            &format!("/api/attempts/{ATTEMPT}/extend"),
+            Some(&token),
+            Some(json!({ "minutes": 5, "reason": "Kendala teknis" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "room-forbidden");
+
+    let (app, token) = signed_app(
+        &fixture,
+        MemoryDirectory::with([room2_teacher.clone()]),
+        &room2_teacher,
+    );
+    let (status, _, body) = send(
+        app,
+        session_request(
+            &format!("/api/attempts/{ATTEMPT}/force-end"),
+            Some(&token),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "room-forbidden");
+
+    let (app, token) = signed_app(
+        &fixture,
+        MemoryDirectory::with([room2_teacher.clone()]),
+        &room2_teacher,
+    );
+    let (status, _, body) = send(
+        app,
+        session_request(
+            &format!("/api/attempts/{ATTEMPT}/teacher-unlock"),
+            Some(&token),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "room-forbidden");
+
+    // Teacher assigned to room 1 succeeds on the same attempt.
+    let mut room1_teacher = account(true, 0);
+    room1_teacher.assigned_room = "1".to_owned();
+    let (app, token) = signed_app(
+        &fixture,
+        MemoryDirectory::with([room1_teacher.clone()]),
+        &room1_teacher,
+    );
+    let (status, _, body) = send(
+        app,
+        session_request(
+            &format!("/api/attempts/{ATTEMPT}/teacher-unlock"),
+            Some(&token),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "room 1 teacher must succeed: {body}"
+    );
+    assert_eq!(body["attempt"]["examRoom"], "1");
 }

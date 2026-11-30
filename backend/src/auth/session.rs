@@ -214,6 +214,7 @@ mod tests {
             id: "acct-1".to_owned(),
             username: "guru".to_owned(),
             role: Role::Teacher,
+            assigned_room: String::new(),
             active: true,
             session_version: 0,
             password_hash: String::new(),

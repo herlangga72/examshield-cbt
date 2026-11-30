@@ -452,11 +452,17 @@ fn parse_new_account(body: &Value) -> Result<NewAccount, AccountError> {
         Some(Value::String(value)) => Role::parse(value).ok_or(AccountError::InvalidRole)?,
         Some(_) => return Err(AccountError::InvalidRole),
     };
+    let assigned_room = match body.get("assignedRoom") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(value)) => crate::accounts::validate_assigned_room(value)?,
+        Some(_) => return Err(AccountError::InvalidAssignedRoom),
+    };
 
     Ok(NewAccount {
         username,
         password,
         role,
+        assigned_room,
         active: true,
     })
 }
@@ -495,6 +501,15 @@ fn parse_patch(body: &Value) -> Result<AccountPatch, AccountError> {
     if let Some(value) = body.get("active") {
         let active = value.as_bool().ok_or(AccountError::InvalidActive)?;
         patch.active = Some(active);
+    }
+
+    if let Some(value) = body.get("assignedRoom") {
+        let room = match value {
+            Value::Null => String::new(),
+            Value::String(raw) => crate::accounts::validate_assigned_room(raw)?,
+            _ => return Err(AccountError::InvalidAssignedRoom),
+        };
+        patch.assigned_room = Some(room);
     }
 
     Ok(patch)

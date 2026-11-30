@@ -8,7 +8,7 @@ const TEACHER_ROLES = new Set(['teacher', 'superadmin']);
  * future response change cannot leak password hashes or session versions into
  * the page payload.
  * @param {unknown} value
- * @returns {{ id:string, username:string, role:string } | null}
+ * @returns {{ id:string, username:string, role:string, assignedRoom?:string } | null}
  */
 function toSessionUser(value) {
 	if (!value || typeof value !== 'object') return null;
@@ -16,14 +16,19 @@ function toSessionUser(value) {
 	if (typeof candidate.id !== 'string' || candidate.id === '') return null;
 	if (typeof candidate.username !== 'string' || candidate.username === '') return null;
 	if (typeof candidate.role !== 'string' || !TEACHER_ROLES.has(candidate.role)) return null;
-	return { id: candidate.id, username: candidate.username, role: candidate.role };
+	/** @type {{ id:string, username:string, role:string, assignedRoom?:string }} */
+	const user = { id: candidate.id, username: candidate.username, role: candidate.role };
+	if (typeof candidate.assignedRoom === 'string') {
+		user.assignedRoom = candidate.assignedRoom;
+	}
+	return user;
 }
 
 /**
  * Resolve the current teacher session from the same-origin API. Network and
  * non-auth failures are treated as anonymous so the guard fails closed.
  * @param {typeof fetch} fetch
- * @returns {Promise<{ id:string, username:string, role:string } | null>}
+ * @returns {Promise<{ id:string, username:string, role:string, assignedRoom?:string } | null>}
  */
 async function fetchSession(fetch) {
 	try {

@@ -22,6 +22,8 @@ pub const ATTEMPT_RESUME_GRACE_MS: i64 = 1_500;
 pub const VIOLATION_DEDUPE_MS: i64 = 3_000;
 /// Unlock codes are always six digits.
 pub const UNLOCK_CODE_LENGTH: usize = 6;
+/// Maximum accepted exam room digits.
+pub const MAX_EXAM_ROOM_LENGTH: usize = 10;
 
 /// Lifecycle status stored on an attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -61,6 +63,8 @@ pub struct Attempt {
     pub subject: String,
     pub student_name: String,
     pub nisn: String,
+    #[serde(default)]
+    pub exam_room: String,
     pub client_id: String,
     pub status: AttemptStatus,
     pub started_at: i64,
@@ -212,6 +216,8 @@ pub struct ClientAttempt {
     pub subject: String,
     pub student_name: String,
     pub nisn: String,
+    #[serde(default)]
+    pub exam_room: String,
     pub status: AttemptStatus,
     pub deadline: i64,
     pub remaining_seconds: i64,
@@ -231,6 +237,7 @@ impl ClientAttempt {
             subject: attempt.subject.clone(),
             student_name: attempt.student_name.clone(),
             nisn: attempt.nisn.clone(),
+            exam_room: attempt.exam_room.clone(),
             status: effective_status(attempt, now),
             deadline: attempt.deadline,
             remaining_seconds: remaining_seconds(attempt, now),
@@ -286,6 +293,8 @@ pub struct TeacherAttempt {
     pub subject: String,
     pub student_name: String,
     pub nisn: String,
+    #[serde(default)]
+    pub exam_room: String,
     pub status: AttemptStatus,
     pub deadline: i64,
     pub remaining_seconds: i64,
@@ -316,6 +325,7 @@ impl TeacherAttempt {
             subject: attempt.subject.clone(),
             student_name: attempt.student_name.clone(),
             nisn: attempt.nisn.clone(),
+            exam_room: attempt.exam_room.clone(),
             status: effective_status(attempt, now),
             deadline: attempt.deadline,
             remaining_seconds: remaining_seconds(attempt, now),

@@ -38,6 +38,7 @@ function toPublicAccount(value) {
 		id: account.id,
 		username: account.username,
 		role: asString(account.role),
+		assignedRoom: asString(account.assignedRoom),
 		active: account.active === true,
 		createdAt: asString(account.createdAt),
 		updatedAt: asString(account.updatedAt)
@@ -76,7 +77,7 @@ const EMPTY = { user: null, accounts: [], settings: null, database: null };
 
 /**
  * @typedef {{ id:string, username:string, role:string }} SessionUser
- * @typedef {{ id:string, username:string, role:string, active:boolean, createdAt:string, updatedAt:string }} PublicAccount
+ * @typedef {{ id:string, username:string, role:string, assignedRoom:string, active:boolean, createdAt:string, updatedAt:string }} PublicAccount
  * @typedef {{ googleFormUrl:string, webhookUrl:string }} AdminSettings
  * @typedef {{ driver:string, driverOverride:string|null, firebaseConfigured:boolean, dataDir?:string, projectId?:string }} DatabaseInfo
  * @typedef {{ user: SessionUser|null, accounts: PublicAccount[], settings: AdminSettings|null, database: DatabaseInfo|null }} AdminData

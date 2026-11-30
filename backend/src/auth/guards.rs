@@ -77,6 +77,7 @@ mod tests {
             id: "id".to_owned(),
             username: "guru".to_owned(),
             role,
+            assigned_room: String::new(),
         }
     }
 

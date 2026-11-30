@@ -235,7 +235,15 @@ async fn create_stores_only_an_argon2id_hash_and_returns_no_secret_fields() {
     keys.sort_unstable();
     assert_eq!(
         keys,
-        ["active", "createdAt", "id", "role", "updatedAt", "username"]
+        [
+            "active",
+            "assignedRoom",
+            "createdAt",
+            "id",
+            "role",
+            "updatedAt",
+            "username"
+        ]
     );
     assert!(!json.to_string().contains("password"));
     assert!(!json.to_string().contains("sessionVersion"));
@@ -260,6 +268,7 @@ async fn create_defaults_to_an_active_teacher_and_honors_superadmin_role() {
             username: "inactive.role".to_owned(),
             password: PASSWORD.to_owned(),
             role: Role::Teacher,
+            assigned_room: String::new(),
             active: false,
         })
         .await

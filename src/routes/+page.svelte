@@ -26,7 +26,7 @@
 	let { data } = $props();
 
 	/** @typedef {{ id:string, subject:string, date:string, startTime:string, endTime:string, duration:number, hasForm?:boolean }} PublicExam */
-	/** @typedef {{ id:string, examId:string, studentName:string, nisn:string, remainingSeconds:number, violations:number, strikes:number, unlockCount?:number }} ClientAttempt */
+	/** @typedef {{ id:string, examId:string, studentName:string, nisn:string, examRoom?:string, remainingSeconds:number, violations:number, strikes:number, unlockCount?:number }} ClientAttempt */
 
 	const CLIENT_KEY = 'examshield:clientId';
 	const ATTEMPT_KEY = 'examshield:attempt';
@@ -35,7 +35,7 @@
 	// svelte-ignore state_referenced_locally
 	let exams = $state(data.exams);
 
-	let student = $state({ name: '', nisn: '' });
+	let student = $state({ name: '', nisn: '', room: '' });
 	/** @type {import('#lib/session-phase.js').SessionPhase} */
 	let phase = $state(SESSION_PHASE.LOGIN);
 	const step = $derived(stepForPhase(phase));
@@ -179,7 +179,7 @@
 		}
 	}
 
-	/** @param {{ name: string, nisn: string }} identity */
+	/** @param {{ name: string, nisn: string, room: string }} identity */
 	function handleStudentLogin(identity) {
 		student = identity;
 		setPhase(SESSION_PHASE.SELECT);
@@ -187,7 +187,7 @@
 	}
 
 	function logoutStudent() {
-		student = { name: '', nisn: '' };
+		student = { name: '', nisn: '', room: '' };
 		setPhase(SESSION_PHASE.LOGIN);
 	}
 
@@ -209,6 +209,7 @@
 				pin,
 				studentName: student.name,
 				nisn: student.nisn,
+				examRoom: student.room,
 				clientId: getClientId()
 			})
 		});
@@ -698,7 +699,8 @@
 
 			student = {
 				name: payload.attempt.studentName,
-				nisn: payload.attempt.nisn
+				nisn: payload.attempt.nisn,
+				room: payload.attempt.examRoom || ''
 			};
 			startExam(payload.exam, payload);
 

@@ -162,6 +162,7 @@ fn session_user(account: &Account) -> SessionUser {
         id: account.id.clone(),
         username: account.username.clone(),
         role: account.role,
+        assigned_room: String::new(),
     }
 }
 
@@ -798,6 +799,7 @@ async fn the_final_active_superadmin_cannot_be_demoted_or_disabled() {
         id: "ghost-actor".to_owned(),
         username: "operator".to_owned(),
         role: Role::Superadmin,
+        assigned_room: String::new(),
     };
     let fixture = injected_fixture(Some(ghost)).await;
     let only = create_superadmin(&fixture, "root.one").await;
@@ -905,6 +907,7 @@ async fn delete_self_and_missing_and_final_superadmin_are_protected() {
         id: "ghost-actor".to_owned(),
         username: "operator".to_owned(),
         role: Role::Superadmin,
+        assigned_room: String::new(),
     };
     let ghost_fixture = injected_fixture(Some(ghost)).await;
     let only = create_superadmin(&ghost_fixture, "root.only").await;

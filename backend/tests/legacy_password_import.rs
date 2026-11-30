@@ -55,6 +55,7 @@ impl Directory {
             id: "legacy-account".to_owned(),
             username: username.to_owned(),
             role: Role::Teacher,
+            assigned_room: String::new(),
             active,
             session_version: 0,
             password_hash: hash.to_owned(),

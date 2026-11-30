@@ -55,7 +55,7 @@ const ATTENTION_VIOLATIONS: i64 = 3;
 /// Clock-skew tolerance before a watermark is treated as unsafe.
 const WATERMARK_FUTURE_TOLERANCE_MS: i64 = 2_000;
 
-const ATTEMPT_COLUMNS: &str = "id, exam_id, subject, student_name, nisn, status, \
+const ATTEMPT_COLUMNS: &str = "id, exam_id, subject, student_name, nisn, exam_room, status, \
      started_at, deadline, violations, strikes, unlock_count, unlock_code, resume_count, \
      extension_count, extended_ms, last_extended_at, last_extension_reason, \
      last_violation_at, last_violation_reason, ended_at, exit_reason, created_at, updated_at";
@@ -167,6 +167,7 @@ pub struct MonitoringAttempt {
     pub subject: String,
     pub student_name: String,
     pub nisn: String,
+    pub exam_room: String,
     pub status: AttemptStatus,
     pub deadline: i64,
     pub remaining_seconds: i64,
@@ -573,27 +574,61 @@ impl MonitoringRepository {
         now_ms: i64,
         limit: usize,
     ) -> Result<Vec<MonitoringAttempt>, MonitoringError> {
+        self.open_attempts_in_room(now_ms, limit, None).await
+    }
+
+    /// Open monitoring list optionally scoped to a single exam room.
+    pub async fn open_attempts_in_room(
+        &self,
+        now_ms: i64,
+        limit: usize,
+        exam_room: Option<&str>,
+    ) -> Result<Vec<MonitoringAttempt>, MonitoringError> {
         let limit = limit.clamp(1, 500) as i64;
         let cutoff_ms = now_ms.saturating_sub(OPEN_WINDOW_MS);
         let cutoff_iso = format_utc_iso(cutoff_ms);
-        let rows = self
-            .store
-            .query(
-                &format!(
-                    "SELECT {ATTEMPT_COLUMNS} FROM attempts \
-                     WHERE status = 'active' \
-                        OR (status = 'expired' \
-                            AND ((ended_at IS NOT NULL AND ended_at <> '' AND ended_at >= ?) \
-                                 OR ((ended_at IS NULL OR ended_at = '') AND deadline >= ?))) \
-                     ORDER BY deadline ASC, id ASC LIMIT ?"
-                ),
-                &[
-                    SqlValue::Text(cutoff_iso),
-                    SqlValue::Integer(cutoff_ms),
-                    SqlValue::Integer(limit),
-                ],
-            )
-            .await?;
+        let rows = match exam_room {
+            Some(room) => {
+                self.store
+                    .query(
+                        &format!(
+                            "SELECT {ATTEMPT_COLUMNS} FROM attempts \
+                             WHERE exam_room = ? \
+                               AND (status = 'active' \
+                                    OR (status = 'expired' \
+                                        AND ((ended_at IS NOT NULL AND ended_at <> '' AND ended_at >= ?) \
+                                             OR ((ended_at IS NULL OR ended_at = '') AND deadline >= ?)))) \
+                             ORDER BY deadline ASC, id ASC LIMIT ?"
+                        ),
+                        &[
+                            SqlValue::Text(room.to_owned()),
+                            SqlValue::Text(cutoff_iso),
+                            SqlValue::Integer(cutoff_ms),
+                            SqlValue::Integer(limit),
+                        ],
+                    )
+                    .await?
+            }
+            None => {
+                self.store
+                    .query(
+                        &format!(
+                            "SELECT {ATTEMPT_COLUMNS} FROM attempts \
+                             WHERE status = 'active' \
+                                OR (status = 'expired' \
+                                    AND ((ended_at IS NOT NULL AND ended_at <> '' AND ended_at >= ?) \
+                                         OR ((ended_at IS NULL OR ended_at = '') AND deadline >= ?))) \
+                             ORDER BY deadline ASC, id ASC LIMIT ?"
+                        ),
+                        &[
+                            SqlValue::Text(cutoff_iso),
+                            SqlValue::Integer(cutoff_ms),
+                            SqlValue::Integer(limit),
+                        ],
+                    )
+                    .await?
+            }
+        };
         rows.iter().map(|row| parse_attempt(row, now_ms)).collect()
     }
 
@@ -823,6 +858,7 @@ fn parse_attempt(row: &Row, now_ms: i64) -> Result<MonitoringAttempt, Monitoring
         subject: required_text(row, "subject")?,
         student_name: required_text(row, "student_name")?,
         nisn: required_text(row, "nisn")?,
+        exam_room: row.text("exam_room").unwrap_or("").to_owned(),
         status: effective,
         deadline,
         remaining_seconds: remaining,

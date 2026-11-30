@@ -58,7 +58,8 @@ const PORTAL_OFFSET_HOURS: i64 = 7;
 /// snapshot read and the guarded update.
 const MAX_TRANSITION_RETRIES: usize = 8;
 
-const SELECT_COLUMNS: &str = "SELECT id, exam_id, subject, student_name, nisn, client_id, \
+const SELECT_COLUMNS: &str =
+    "SELECT id, exam_id, subject, student_name, nisn, exam_room, client_id, \
      status, started_at, deadline, violations, strikes, unlock_count, unlock_code, \
      unlock_code_updated_at, last_unlock_at, resume_count, last_resume_at, \
      last_violation_at, last_violation_reason, ended_at, exit_reason, extension_count, \
@@ -625,10 +626,10 @@ async fn insert_attempt(
                  unlock_code_updated_at, last_unlock_at, resume_count, last_resume_at, \
                  last_violation_at, last_violation_reason, ended_at, exit_reason, \
                  extension_count, extended_ms, last_extended_at, last_extension_reason, \
-                 resume_after_extension, created_at, updated_at\
+                 resume_after_extension, created_at, updated_at, exam_room\
              ) SELECT \
                  ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, \
-                 ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28\
+                 ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29\
              WHERE NOT EXISTS (\
                  SELECT 1 FROM attempts WHERE nisn = ?5 AND status = 'active'\
              )",
@@ -648,32 +649,32 @@ async fn update_attempt_guarded(
     }
 
     let mut params = attempt_params(next);
-    // attempt_params supplies ?1..?28 with next's id first. The update targets
+    // attempt_params supplies ?1..?29 with next's id first. The update targets
     // the snapshot row, never a caller-supplied replacement id.
     params[0] = SqlValue::Text(expected.id.clone());
     // The SET clause reuses ?2 onwards. The WHERE guard receives the snapshot
     // values appended here.
-    params.push(SqlValue::Text(expected.status.as_str().to_owned())); // ?29
-    params.push(SqlValue::Integer(expected.deadline)); // ?30
-    params.push(SqlValue::Integer(i64::from(expected.violations))); // ?31
-    params.push(SqlValue::Integer(i64::from(expected.strikes))); // ?32
-    params.push(SqlValue::Integer(i64::from(expected.unlock_count))); // ?33
-    params.push(SqlValue::Integer(i64::from(expected.extension_count))); // ?34
-    params.push(SqlValue::Integer(i64::from(expected.resume_count))); // ?35
-    params.push(SqlValue::Text(format_utc_iso(expected.updated_at))); // ?36
-    params.push(optional_text(expected.unlock_code.as_deref())); // ?37
-    params.push(optional_time(expected.last_unlock_at)); // ?38
-    params.push(optional_time(expected.unlock_code_updated_at)); // ?39
-    params.push(optional_time(expected.last_violation_at)); // ?40
-    params.push(optional_text(expected.last_violation_reason.as_deref())); // ?41
-    params.push(optional_time(expected.ended_at)); // ?42
-    params.push(optional_text(expected.exit_reason.as_deref())); // ?43
-    params.push(SqlValue::Integer(expected.extended_ms)); // ?44
-    params.push(optional_time(expected.last_extended_at)); // ?45
-    params.push(optional_text(expected.last_extension_reason.as_deref())); // ?46
+    params.push(SqlValue::Text(expected.status.as_str().to_owned())); // ?30
+    params.push(SqlValue::Integer(expected.deadline)); // ?31
+    params.push(SqlValue::Integer(i64::from(expected.violations))); // ?32
+    params.push(SqlValue::Integer(i64::from(expected.strikes))); // ?33
+    params.push(SqlValue::Integer(i64::from(expected.unlock_count))); // ?34
+    params.push(SqlValue::Integer(i64::from(expected.extension_count))); // ?35
+    params.push(SqlValue::Integer(i64::from(expected.resume_count))); // ?36
+    params.push(SqlValue::Text(format_utc_iso(expected.updated_at))); // ?37
+    params.push(optional_text(expected.unlock_code.as_deref())); // ?38
+    params.push(optional_time(expected.last_unlock_at)); // ?39
+    params.push(optional_time(expected.unlock_code_updated_at)); // ?40
+    params.push(optional_time(expected.last_violation_at)); // ?41
+    params.push(optional_text(expected.last_violation_reason.as_deref())); // ?42
+    params.push(optional_time(expected.ended_at)); // ?43
+    params.push(optional_text(expected.exit_reason.as_deref())); // ?44
+    params.push(SqlValue::Integer(expected.extended_ms)); // ?45
+    params.push(optional_time(expected.last_extended_at)); // ?46
+    params.push(optional_text(expected.last_extension_reason.as_deref())); // ?47
     params.push(SqlValue::Integer(i64::from(
         expected.resume_after_extension,
-    ))); // ?47
+    ))); // ?48
 
     let updated = transaction
         .execute(
@@ -687,20 +688,20 @@ async fn update_attempt_guarded(
                  ended_at = ?20, exit_reason = ?21, extension_count = ?22, \
                  extended_ms = ?23, last_extended_at = ?24, \
                  last_extension_reason = ?25, resume_after_extension = ?26, \
-                 updated_at = ?28 \
+                 updated_at = ?28, exam_room = ?29 \
              WHERE id = ?1 \
-               AND status = ?29 AND deadline = ?30 AND violations = ?31 \
-               AND strikes = ?32 AND unlock_count = ?33 \
-               AND extension_count = ?34 AND resume_count = ?35 \
-               AND updated_at = ?36 \
-               AND unlock_code IS ?37 AND last_unlock_at IS ?38 \
-               AND unlock_code_updated_at IS ?39 \
-               AND last_violation_at IS ?40 \
-               AND last_violation_reason IS ?41 \
-               AND ended_at IS ?42 AND exit_reason IS ?43 \
-               AND extended_ms = ?44 AND last_extended_at IS ?45 \
-               AND last_extension_reason IS ?46 \
-               AND resume_after_extension = ?47",
+               AND status = ?30 AND deadline = ?31 AND violations = ?32 \
+               AND strikes = ?33 AND unlock_count = ?34 \
+               AND extension_count = ?35 AND resume_count = ?36 \
+               AND updated_at = ?37 \
+               AND unlock_code IS ?38 AND last_unlock_at IS ?39 \
+               AND unlock_code_updated_at IS ?40 \
+               AND last_violation_at IS ?41 \
+               AND last_violation_reason IS ?42 \
+               AND ended_at IS ?43 AND exit_reason IS ?44 \
+               AND extended_ms = ?45 AND last_extended_at IS ?46 \
+               AND last_extension_reason IS ?47 \
+               AND resume_after_extension = ?48",
             &params,
         )
         .await?;
@@ -768,6 +769,7 @@ fn attempt_params(attempt: &Attempt) -> Vec<SqlValue> {
         SqlValue::Integer(i64::from(attempt.resume_after_extension)),
         SqlValue::Text(format_utc_iso(attempt.created_at)),
         SqlValue::Text(format_utc_iso(attempt.updated_at)),
+        SqlValue::Text(attempt.exam_room.clone()),
     ]
 }
 
@@ -822,6 +824,7 @@ impl AttemptRow {
             subject: text(row, "subject")?,
             student_name: text(row, "student_name")?,
             nisn: text(row, "nisn")?,
+            exam_room: row.text("exam_room").unwrap_or("").to_owned(),
             client_id: text(row, "client_id")?,
             status,
             started_at: time(row, "started_at")?,

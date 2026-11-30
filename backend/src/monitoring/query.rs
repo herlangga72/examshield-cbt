@@ -71,7 +71,7 @@ const MAX_TOKEN_LENGTH: usize = 4_096;
 const MAX_ID_LENGTH: usize = 128;
 const MAX_STATUS_LENGTH: usize = 20;
 
-const ATTEMPT_COLUMNS: &str = "id, exam_id, subject, student_name, nisn, status, \
+const ATTEMPT_COLUMNS: &str = "id, exam_id, subject, student_name, nisn, exam_room, status, \
      started_at, deadline, violations, strikes, unlock_count, unlock_code, resume_count, \
      extension_count, extended_ms, last_extended_at, last_extension_reason, \
      last_violation_at, last_violation_reason, ended_at, exit_reason, created_at, updated_at";
@@ -506,6 +506,7 @@ fn parse_attempt(row: &Row, now_ms: i64) -> Result<MonitoringAttempt, Monitoring
         subject: required_text(row, "subject")?,
         student_name: required_text(row, "student_name")?,
         nisn: required_text(row, "nisn")?,
+        exam_room: row.text("exam_room").unwrap_or("").to_owned(),
         status: effective,
         deadline,
         remaining_seconds: remaining,
