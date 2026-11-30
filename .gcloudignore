@@ -4,6 +4,13 @@
 node_modules
 .svelte-kit
 build
+backend/target
+target
+examshield
+test-results
+playwright-report
+blob-report
+.superpowers
 data
 .firebase
 .env
