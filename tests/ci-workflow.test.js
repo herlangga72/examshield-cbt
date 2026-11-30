@@ -6,7 +6,7 @@ const root = new URL('../', import.meta.url);
 /** @param {string} path */
 const read = (path) => readFileSync(new URL(path, root), 'utf8');
 
-test('CI runs checks only and never deploys or uses cloud credentials', () => {
+test('CI/CD keeps least-privilege permissions and deploys only on master via keyless WIF', () => {
 	const workflow = read('.github/workflows/ci.yml');
 
 	assert.match(workflow, /^on:\s*$/m);
@@ -19,16 +19,10 @@ test('CI runs checks only and never deploys or uses cloud credentials', () => {
 		'pull_request_target',
 		'permissions: write-all',
 		'secrets.',
-		'docker build',
-		'docker run',
-		'gcloud ',
-		'firebase deploy',
+		'credentials_json',
 		'wrangler ',
-		'google-github-actions',
 		'aws-actions',
 		'azure/login',
-		'cloudbuild',
-		'workload_identity_provider',
 		'deploy-production',
 		'oven-sh/setup-bun'
 	]) {
@@ -38,6 +32,17 @@ test('CI runs checks only and never deploys or uses cloud credentials', () => {
 			`workflow must not contain ${forbidden}`
 		);
 	}
+
+	assert.match(workflow, /^\s{2}deploy:\s*$/m);
+	assert.match(workflow, /^\s{4}needs:\s*\[frontend,\s*migrations,\s*rust,\s*e2e\]\s*$/m);
+	assert.match(
+		workflow,
+		/if:\s*\(github\.event_name == 'push' && github\.ref == 'refs\/heads\/master'\)/
+	);
+	assert.ok(workflow.includes('google-github-actions/auth@v2'));
+	assert.ok(workflow.includes('workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}'));
+	assert.ok(workflow.includes('firebase.production-live-rust.json'));
+	assert.ok(workflow.includes('CLOUD_RUN_SERVICE: examshield-rust-candidate'));
 });
 
 test('CI covers frontend, migrations, Rust, and local E2E checks', () => {
