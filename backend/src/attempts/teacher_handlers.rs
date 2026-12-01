@@ -79,8 +79,8 @@ use crate::{
     attempts::{
         lifecycle::AttemptError,
         model::{
-            effective_status, is_locked, remaining_seconds, rotate_unlock_code, Attempt,
-            AttemptStatus,
+            effective_status, is_locked, normalize_exam_room, remaining_seconds,
+            rotate_unlock_code, Attempt, AttemptStatus,
         },
         repository::{AttemptRepository, AttemptRepositoryError},
     },
@@ -432,7 +432,7 @@ async fn teacher_unlock<A: TeacherAuth>(
     if let Some(room) = actor.scoped_room() {
         if previous
             .as_ref()
-            .is_some_and(|attempt| attempt.exam_room != room)
+            .is_some_and(|attempt| !room_matches(&attempt.exam_room, room))
         {
             return TeacherApiError::forbidden_room().into_response();
         }
@@ -471,7 +471,7 @@ async fn unlock_code<A: TeacherAuth>(
     if let Some(room) = actor.scoped_room() {
         if previous
             .as_ref()
-            .is_some_and(|attempt| attempt.exam_room != room)
+            .is_some_and(|attempt| !room_matches(&attempt.exam_room, room))
         {
             return TeacherApiError::forbidden_room().into_response();
         }
@@ -528,10 +528,16 @@ async fn ensure_room_access(
         .get(attempt_id)
         .await
         .map_err(|_| TeacherApiError::internal())?;
-    if existing.is_some_and(|attempt| attempt.exam_room != room) {
+    if existing.is_some_and(|attempt| !room_matches(&attempt.exam_room, room)) {
         return Err(TeacherApiError::forbidden_room());
     }
     Ok(())
+}
+
+/// Compares a stored room (possibly written before normalization) with the
+/// already-normalized room assigned to the actor.
+fn room_matches(stored_room: &str, assigned_room: &str) -> bool {
+    normalize_exam_room(stored_room) == assigned_room
 }
 
 fn check_csrf<A: TeacherAuth>(

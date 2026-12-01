@@ -77,6 +77,7 @@ use serde_json::json;
 use tracing::error;
 
 use crate::{
+    attempts::model::normalize_exam_room,
     attempts::teacher_handlers::{AuthBackendError, Clock, TeacherAuth},
     auth::guards::{require_teacher, security_headers, CACHE_CONTROL_NO_STORE},
     error::ApiError,
@@ -324,7 +325,8 @@ where
             Err(error) => return monitoring_error(error, "attempts", started),
         };
         if let Some(room) = room_scope {
-            page.attempts.retain(|attempt| attempt.exam_room == room);
+            page.attempts
+                .retain(|attempt| normalize_exam_room(&attempt.exam_room) == room);
         }
         let (next_revision, gap) = match page.completion {
             PageCompletion::Complete => (page.next_revision, None),
@@ -358,7 +360,8 @@ where
         Err(error) => return monitoring_error(error, "attempts", started),
     };
     if let Some(room) = room_scope {
-        page.attempts.retain(|attempt| attempt.exam_room == room);
+        page.attempts
+            .retain(|attempt| normalize_exam_room(&attempt.exam_room) == room);
     }
 
     let (next_since, gap) = match page.completion {
@@ -719,16 +722,12 @@ async fn build_dashboard(
 ) -> Result<DashboardBody, MonitoringError> {
     let repository = MonitoringRepository::new(store.clone());
     let counts: DashboardCounts = repository.dashboard_counts(now_ms).await?;
-    let mut active = repository
-        .dashboard_active_attempts(now_ms, DASHBOARD_ATTEMPT_LIMIT)
+    let active = repository
+        .dashboard_active_attempts_in_room(now_ms, DASHBOARD_ATTEMPT_LIMIT, room_scope)
         .await?;
-    let mut attention = repository
-        .dashboard_attention_attempts(now_ms, DASHBOARD_ATTEMPT_LIMIT)
+    let attention = repository
+        .dashboard_attention_attempts_in_room(now_ms, DASHBOARD_ATTEMPT_LIMIT, room_scope)
         .await?;
-    if let Some(room) = room_scope {
-        active.retain(|attempt| attempt.exam_room == room);
-        attention.retain(|attempt| attempt.exam_room == room);
-    }
     let day = jakarta_day(now_ms);
     // The legacy dashboard resolves today's logs before taking its ten newest.
     // Reading the newest thousand overall is equivalent for the ten newest of

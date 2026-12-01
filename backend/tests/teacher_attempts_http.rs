@@ -1325,3 +1325,44 @@ async fn room_assigned_teacher_cannot_manage_attempts_in_other_rooms() {
     );
     assert_eq!(body["attempt"]["examRoom"], "1");
 }
+
+#[tokio::test]
+async fn room_scope_compares_legacy_unormalized_room_values() {
+    let fixture = Fixture::new().await;
+    fixture
+        .seed("active", BASE + 60_000, 3, Some(OLD_CODE))
+        .await;
+    // A row written before room normalization could still contain a leading
+    // zero. Room 7 must still own it.
+    fixture
+        .store
+        .execute(
+            "UPDATE attempts SET exam_room = '07' WHERE id = ?1",
+            &[SqlValue::Text(ATTEMPT.to_owned())],
+        )
+        .await
+        .expect("assign attempt to room 07");
+    fixture.clock.set(BASE + 1_000);
+
+    let mut room7_teacher = account(true, 0);
+    room7_teacher.assigned_room = "7".to_owned();
+    let (app, token) = signed_app(
+        &fixture,
+        MemoryDirectory::with([room7_teacher.clone()]),
+        &room7_teacher,
+    );
+    let (status, _, body) = send(
+        app,
+        session_request(
+            &format!("/api/attempts/{ATTEMPT}/teacher-unlock"),
+            Some(&token),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "room 7 teacher must own an attempt stored as '07': {body}"
+    );
+}

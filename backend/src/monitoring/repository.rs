@@ -523,18 +523,55 @@ impl MonitoringRepository {
         now_ms: i64,
         limit: usize,
     ) -> Result<Vec<MonitoringAttempt>, MonitoringError> {
+        self.dashboard_active_attempts_in_room(now_ms, limit, None)
+            .await
+    }
+
+    /// Effective active attempts for one exam room, ordered by shortest
+    /// remaining time.
+    ///
+    /// The room predicate is applied before `LIMIT`, so a room-scoped teacher
+    /// is never starved by attempts in other rooms.
+    pub async fn dashboard_active_attempts_in_room(
+        &self,
+        now_ms: i64,
+        limit: usize,
+        exam_room: Option<&str>,
+    ) -> Result<Vec<MonitoringAttempt>, MonitoringError> {
         let limit = limit.clamp(1, 500) as i64;
-        let rows = self
-            .store
-            .query(
-                &format!(
-                    "SELECT {ATTEMPT_COLUMNS} FROM attempts \
-                     WHERE status = 'active' AND deadline > ? \
-                     ORDER BY deadline ASC, id ASC LIMIT ?"
-                ),
-                &[SqlValue::Integer(now_ms), SqlValue::Integer(limit)],
-            )
-            .await?;
+        let rows = match exam_room {
+            Some(room) => {
+                self.store
+                    .query(
+                        &format!(
+                            "SELECT {ATTEMPT_COLUMNS} FROM attempts \
+                             WHERE (exam_room = ? \
+                                    OR (exam_room <> '' AND CAST(exam_room AS INTEGER) = CAST(? AS INTEGER))) \
+                               AND status = 'active' AND deadline > ? \
+                             ORDER BY deadline ASC, id ASC LIMIT ?"
+                        ),
+                        &[
+                            SqlValue::Text(room.to_owned()),
+                            SqlValue::Text(room.to_owned()),
+                            SqlValue::Integer(now_ms),
+                            SqlValue::Integer(limit),
+                        ],
+                    )
+                    .await?
+            }
+            None => {
+                self.store
+                    .query(
+                        &format!(
+                            "SELECT {ATTEMPT_COLUMNS} FROM attempts \
+                             WHERE status = 'active' AND deadline > ? \
+                             ORDER BY deadline ASC, id ASC LIMIT ?"
+                        ),
+                        &[SqlValue::Integer(now_ms), SqlValue::Integer(limit)],
+                    )
+                    .await?
+            }
+        };
         rows.iter().map(|row| parse_attempt(row, now_ms)).collect()
     }
 
@@ -544,26 +581,66 @@ impl MonitoringRepository {
         now_ms: i64,
         limit: usize,
     ) -> Result<Vec<MonitoringAttempt>, MonitoringError> {
+        self.dashboard_attention_attempts_in_room(now_ms, limit, None)
+            .await
+    }
+
+    /// Effective active attempts that need attention within one exam room.
+    ///
+    /// The room predicate is applied before `LIMIT`, so the room-scoped
+    /// dashboard is not dominated by other rooms.
+    pub async fn dashboard_attention_attempts_in_room(
+        &self,
+        now_ms: i64,
+        limit: usize,
+        exam_room: Option<&str>,
+    ) -> Result<Vec<MonitoringAttempt>, MonitoringError> {
         let limit = limit.clamp(1, 500) as i64;
         let attention_deadline = now_ms.saturating_add(ATTENTION_REMAINING_MS);
-        let rows = self
-            .store
-            .query(
-                &format!(
-                    "SELECT {ATTEMPT_COLUMNS} FROM attempts \
-                     WHERE status = 'active' AND deadline > ? \
-                       AND (strikes >= ? OR violations >= ? OR deadline <= ?) \
-                     ORDER BY strikes DESC, violations DESC, deadline ASC, id ASC LIMIT ?"
-                ),
-                &[
-                    SqlValue::Integer(now_ms),
-                    SqlValue::Integer(ATTENTION_STRIKES),
-                    SqlValue::Integer(ATTENTION_VIOLATIONS),
-                    SqlValue::Integer(attention_deadline),
-                    SqlValue::Integer(limit),
-                ],
-            )
-            .await?;
+        let rows = match exam_room {
+            Some(room) => {
+                self.store
+                    .query(
+                        &format!(
+                            "SELECT {ATTEMPT_COLUMNS} FROM attempts \
+                             WHERE (exam_room = ? \
+                                    OR (exam_room <> '' AND CAST(exam_room AS INTEGER) = CAST(? AS INTEGER))) \
+                               AND status = 'active' AND deadline > ? \
+                               AND (strikes >= ? OR violations >= ? OR deadline <= ?) \
+                             ORDER BY strikes DESC, violations DESC, deadline ASC, id ASC LIMIT ?"
+                        ),
+                        &[
+                            SqlValue::Text(room.to_owned()),
+                            SqlValue::Text(room.to_owned()),
+                            SqlValue::Integer(now_ms),
+                            SqlValue::Integer(ATTENTION_STRIKES),
+                            SqlValue::Integer(ATTENTION_VIOLATIONS),
+                            SqlValue::Integer(attention_deadline),
+                            SqlValue::Integer(limit),
+                        ],
+                    )
+                    .await?
+            }
+            None => {
+                self.store
+                    .query(
+                        &format!(
+                            "SELECT {ATTEMPT_COLUMNS} FROM attempts \
+                             WHERE status = 'active' AND deadline > ? \
+                               AND (strikes >= ? OR violations >= ? OR deadline <= ?) \
+                             ORDER BY strikes DESC, violations DESC, deadline ASC, id ASC LIMIT ?"
+                        ),
+                        &[
+                            SqlValue::Integer(now_ms),
+                            SqlValue::Integer(ATTENTION_STRIKES),
+                            SqlValue::Integer(ATTENTION_VIOLATIONS),
+                            SqlValue::Integer(attention_deadline),
+                            SqlValue::Integer(limit),
+                        ],
+                    )
+                    .await?
+            }
+        };
         rows.iter().map(|row| parse_attempt(row, now_ms)).collect()
     }
 
@@ -593,7 +670,8 @@ impl MonitoringRepository {
                     .query(
                         &format!(
                             "SELECT {ATTEMPT_COLUMNS} FROM attempts \
-                             WHERE exam_room = ? \
+                             WHERE (exam_room = ? \
+                                    OR (exam_room <> '' AND CAST(exam_room AS INTEGER) = CAST(? AS INTEGER))) \
                                AND (status = 'active' \
                                     OR (status = 'expired' \
                                         AND ((ended_at IS NOT NULL AND ended_at <> '' AND ended_at >= ?) \
@@ -601,6 +679,7 @@ impl MonitoringRepository {
                              ORDER BY deadline ASC, id ASC LIMIT ?"
                         ),
                         &[
+                            SqlValue::Text(room.to_owned()),
                             SqlValue::Text(room.to_owned()),
                             SqlValue::Text(cutoff_iso),
                             SqlValue::Integer(cutoff_ms),

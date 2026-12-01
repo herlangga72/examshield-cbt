@@ -887,6 +887,36 @@ async fn exam_unlock_rejects_non_numeric_exam_room() {
     assert_eq!(body["message"], "Ruang ujian harus berupa angka.");
 }
 
+#[tokio::test]
+async fn exam_unlock_normalizes_leading_zero_room_before_storage() {
+    let harness = harness().await;
+    seed_exam(&harness.store, EXAM, PIN, FORM_URL).await;
+
+    let (status, _, body) = post_json(
+        &harness.app,
+        &format!("/api/exams/{EXAM}/unlock"),
+        json!({
+            "pin": PIN,
+            "studentName": "Budi Santoso",
+            "nisn": "XII-TKJ-01A",
+            "examRoom": "007",
+            "clientId": CLIENT,
+        }),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["attempt"]["examRoom"], "7");
+
+    let id = body["attempt"]["id"].as_str().expect("attempt id");
+    let stored = attempt_row(&harness.store, id).await.expect("attempt row");
+    assert_eq!(
+        stored.text("exam_room"),
+        Some("7"),
+        "a leading zero must not let a student evade the room-scoped teacher"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Rate limiting
 // ---------------------------------------------------------------------------

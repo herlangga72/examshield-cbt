@@ -92,7 +92,8 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::attempts::lifecycle::{AttemptError, AttemptEvent, StartRequest};
 use crate::attempts::model::{
-    rotate_unlock_code, trim_truncate, ClientAttempt, ClientStatus, ExamSnapshot,
+    normalize_exam_room, rotate_unlock_code, trim_truncate, ClientAttempt, ClientStatus,
+    ExamSnapshot,
 };
 use crate::attempts::repository::{AttemptRepository, AttemptRepositoryError};
 use crate::auth::rate_limit::{rate_key, RateLimitDecision, RateLimiter};
@@ -384,6 +385,9 @@ async fn unlock(
     {
         return problem(StatusCode::BAD_REQUEST, INVALID_EXAM_ROOM_MESSAGE, None);
     }
+    // Store the canonical room so `"07"` cannot evade the room-scoped teacher
+    // that is assigned to `"7"`.
+    let exam_room = normalize_exam_room(exam_room);
     if client_id.chars().count() < MIN_CLIENT_ID_LENGTH {
         return problem(StatusCode::BAD_REQUEST, INVALID_DEVICE_MESSAGE, None);
     }
@@ -406,7 +410,7 @@ async fn unlock(
             exam: &snapshot,
             student_name: &student_name,
             nisn: &nisn,
-            exam_room,
+            exam_room: &exam_room,
             client_id: &client_id,
             now,
             new_id: &new_id,

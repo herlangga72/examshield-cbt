@@ -25,6 +25,28 @@ pub const UNLOCK_CODE_LENGTH: usize = 6;
 /// Maximum accepted exam room digits.
 pub const MAX_EXAM_ROOM_LENGTH: usize = 10;
 
+/// Normalizes an already validated numeric exam room.
+///
+/// Rooms are identifiers, not numbers with formatting: `"07"`, `"7"`, and the
+/// assignment `"7"` all describe room 7. Teacher assignments are normalized
+/// with the same rule, so every write and every comparison must use this
+/// helper or a scoped teacher can fail to see an attempt.
+///
+/// An empty value means "no room". All-zero input normalizes to `"0"` so it
+/// cannot become the unassigned marker.
+pub fn normalize_exam_room(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let digits = trimmed.trim_start_matches('0');
+    if digits.is_empty() {
+        "0".to_owned()
+    } else {
+        digits.to_owned()
+    }
+}
+
 /// Lifecycle status stored on an attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

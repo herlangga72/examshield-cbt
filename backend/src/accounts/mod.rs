@@ -194,12 +194,7 @@ pub fn validate_assigned_room(raw: &str) -> Result<String, AccountError> {
     if trimmed.len() > 10 || !trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(AccountError::InvalidAssignedRoom);
     }
-    let normalized = trimmed.trim_start_matches('0');
-    Ok(if normalized.is_empty() {
-        "0".to_owned()
-    } else {
-        normalized.to_owned()
-    })
+    Ok(crate::attempts::model::normalize_exam_room(trimmed))
 }
 
 /// Normalizes and validates a username using the legacy rule:

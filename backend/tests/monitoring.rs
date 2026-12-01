@@ -973,6 +973,45 @@ async fn open_monitoring_excludes_finished_and_old_expired_rows_and_sorts_by_dea
 }
 
 #[tokio::test]
+async fn room_scoped_open_monitoring_matches_leading_zero_room_values() {
+    let dir = TempDir::new().expect("temp dir");
+    let store = migrated_store(&database_path(&dir)).await;
+
+    insert_attempt(
+        &store,
+        &SeedAttempt::new("legacy-room", "active", NOW_ISO, NOW_ISO).deadline(now_ms() + 100_000),
+    )
+    .await;
+    insert_attempt(
+        &store,
+        &SeedAttempt::new("other-room", "active", NOW_ISO, NOW_ISO).deadline(now_ms() + 200_000),
+    )
+    .await;
+    store
+        .execute(
+            "UPDATE attempts SET exam_room = '07' WHERE id = 'legacy-room'",
+            &[],
+        )
+        .await
+        .expect("store a pre-normalization room");
+    store
+        .execute(
+            "UPDATE attempts SET exam_room = '8' WHERE id = 'other-room'",
+            &[],
+        )
+        .await
+        .expect("store another room");
+
+    let repository = MonitoringRepository::new(store);
+    let open = repository
+        .open_attempts_in_room(now_ms(), 500, Some("7"))
+        .await
+        .expect("room-scoped open");
+    let ids: Vec<&str> = open.iter().map(|attempt| attempt.id.as_str()).collect();
+    assert_eq!(ids, vec!["legacy-room"]);
+}
+
+#[tokio::test]
 async fn dashboard_active_and_attention_lists_follow_the_legacy_order() {
     let dir = TempDir::new().expect("temp dir");
     let store = migrated_store(&database_path(&dir)).await;
@@ -1029,6 +1068,47 @@ async fn dashboard_active_and_attention_lists_follow_the_legacy_order() {
         attention_ids,
         vec!["stripes", "many-violations", "nearly-done"]
     );
+}
+
+#[tokio::test]
+async fn room_scoped_dashboard_lists_apply_the_limit_after_room_filtering() {
+    let dir = TempDir::new().expect("temp dir");
+    let store = migrated_store(&database_path(&dir)).await;
+
+    // Ten other-room attempts with earlier deadlines would occupy every slot if
+    // the room filter were applied after the global LIMIT.
+    for index in 0..10 {
+        insert_attempt(
+            &store,
+            &SeedAttempt::new(format!("other-{index}"), "active", NOW_ISO, NOW_ISO)
+                .deadline(now_ms() + 10_000 + index),
+        )
+        .await;
+    }
+    insert_attempt(
+        &store,
+        &SeedAttempt::new("mine", "active", NOW_ISO, NOW_ISO).deadline(now_ms() + 900_000),
+    )
+    .await;
+    store
+        .execute("UPDATE attempts SET exam_room = '7' WHERE id = 'mine'", &[])
+        .await
+        .expect("assign room 7");
+    store
+        .execute(
+            "UPDATE attempts SET exam_room = '8' WHERE id LIKE 'other-%'",
+            &[],
+        )
+        .await
+        .expect("assign other room");
+
+    let repository = MonitoringRepository::new(store);
+    let active = repository
+        .dashboard_active_attempts_in_room(now_ms(), 1, Some("7"))
+        .await
+        .expect("room-scoped active");
+    let ids: Vec<&str> = active.iter().map(|attempt| attempt.id.as_str()).collect();
+    assert_eq!(ids, vec!["mine"]);
 }
 
 #[tokio::test]
