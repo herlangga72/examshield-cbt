@@ -52,8 +52,10 @@ impl AuditService {
         actor: Option<&SessionUser>,
         requested_limit: Option<&str>,
     ) -> Result<AuditLogPage, AuditError> {
-        require_teacher(actor).map_err(teacher_denied)?;
-        self.repository.list_page(requested_limit).await
+        let teacher = require_teacher(actor).map_err(teacher_denied)?;
+        self.repository
+            .list_page_in_room(requested_limit, teacher.scoped_room())
+            .await
     }
 
     /// `/teacher/violations`: teacher or superadmin.
@@ -61,8 +63,10 @@ impl AuditService {
         &self,
         actor: Option<&SessionUser>,
     ) -> Result<ViolationsLogPage, AuditError> {
-        require_teacher(actor).map_err(teacher_denied)?;
-        self.repository.violations_page().await
+        let teacher = require_teacher(actor).map_err(teacher_denied)?;
+        self.repository
+            .violations_page_in_room(teacher.scoped_room())
+            .await
     }
 }
 

@@ -255,6 +255,14 @@ impl Fixture {
         format!("__session={token}")
     }
 
+    fn with_room(mut self, room: &str) -> Self {
+        self.account.assigned_room = room.to_owned();
+        self.directory.update(ACCOUNT_ID, |account| {
+            account.assigned_room = room.to_owned();
+        });
+        self
+    }
+
     async fn independent_store(&self) -> Store {
         Store::open_local(&self.db_path)
             .await
@@ -266,15 +274,27 @@ impl Fixture {
     }
 
     async fn insert_log(&self, id: &str, kind: &str, created_at: &str) {
+        self.insert_log_for_attempt(id, kind, created_at, "attempt-1")
+            .await;
+    }
+
+    async fn insert_log_for_attempt(
+        &self,
+        id: &str,
+        kind: &str,
+        created_at: &str,
+        attempt_id: &str,
+    ) {
         self.store
             .execute(
                 "INSERT INTO logs (\
                     id, attempt_id, kind, reason, total_violations, student_name, nisn, \
                     subject, \"timestamp\", created_at\
-                 ) VALUES (?, 'attempt-1', ?, 'Alasan', 1, 'Siti Aminah', 'nisn-1', \
+                 ) VALUES (?, ?, ?, 'Alasan', 1, 'Siti Aminah', 'nisn-1', \
                            'Matematika', '15/11/2026, 12.00.00', ?)",
                 &[
                     SqlValue::Text(id.to_owned()),
+                    SqlValue::Text(attempt_id.to_owned()),
                     SqlValue::Text(kind.to_owned()),
                     SqlValue::Text(created_at.to_owned()),
                 ],
@@ -303,6 +323,7 @@ impl Fixture {
 
 struct SeedAttempt {
     id: String,
+    exam_room: String,
     status: String,
     deadline: i64,
     violations: i64,
@@ -318,6 +339,7 @@ impl SeedAttempt {
     fn new(id: impl Into<String>, status: impl Into<String>, deadline: i64) -> Self {
         Self {
             id: id.into(),
+            exam_room: String::new(),
             status: status.into(),
             deadline,
             violations: 0,
@@ -349,22 +371,28 @@ impl SeedAttempt {
         self.exam_id = exam_id.into();
         self
     }
+
+    fn room(mut self, exam_room: impl Into<String>) -> Self {
+        self.exam_room = exam_room.into();
+        self
+    }
 }
 
 async fn insert_attempt_in(store: &Store, seed: SeedAttempt) {
     store
         .execute(
             "INSERT INTO attempts (\
-                id, exam_id, subject, student_name, nisn, client_id, status, started_at, \
+                id, exam_id, subject, student_name, nisn, client_id, exam_room, status, started_at, \
                 deadline, violations, strikes, unlock_count, resume_count, extension_count, \
                 extended_ms, last_resume_at, ended_at, exit_reason, created_at, updated_at\
-             ) VALUES (?, ?, ?, 'Siti Aminah', ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, ?, NULL, ?, ?)",
+             ) VALUES (?, ?, ?, 'Siti Aminah', ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, ?, NULL, ?, ?)",
             &[
                 SqlValue::Text(seed.id.clone()),
                 SqlValue::Text(seed.exam_id.clone()),
                 SqlValue::Text(seed.subject.clone()),
                 SqlValue::Text(format!("nisn-{}", seed.id)),
                 SqlValue::Text(format!("device-{}", seed.id)),
+                SqlValue::Text(seed.exam_room.clone()),
                 SqlValue::Text(seed.status.clone()),
                 SqlValue::Text(seed.created_at.to_owned()),
                 SqlValue::Integer(seed.deadline),
@@ -674,6 +702,7 @@ async fn a_consistency_gap_never_returns_a_next_watermark() {
     fixture
         .insert_attempt(SeedAttempt {
             id: "future".to_owned(),
+            exam_room: String::new(),
             status: "active".to_owned(),
             deadline: now_ms() + 3_600_000,
             violations: 0,
@@ -1183,6 +1212,52 @@ async fn dashboard_returns_exact_counts_and_closed_projections() {
         .as_object()
         .expect("exam")
         .contains_key("pin"));
+}
+
+#[tokio::test]
+async fn dashboard_scopes_counts_progress_and_logs_to_the_teacher_room() {
+    let fixture = Fixture::new().await.with_room("7");
+    fixture
+        .insert_attempt(SeedAttempt::new("room-7", "active", now_ms() + 60_000).room("7"))
+        .await;
+    fixture
+        .insert_attempt(
+            SeedAttempt::new("room-8", "active", now_ms() + 60_000)
+                .room("8")
+                .violations(3),
+        )
+        .await;
+    fixture
+        .insert_log_for_attempt("log-room-7", "violation", CREATED_ISO, "room-7")
+        .await;
+    fixture
+        .insert_log_for_attempt("log-room-8", "violation", CREATED_ISO, "room-8")
+        .await;
+
+    let server = TestServer::spawn(fixture.app()).await;
+    let response = server
+        .get("/api/teacher/dashboard", Some(&fixture.cookie()))
+        .await;
+    assert_eq!(response.status, 200);
+
+    let body = response.json();
+    assert_eq!(body["dashboard"]["stats"]["activeCount"], 1);
+    assert_eq!(body["dashboard"]["stats"]["violationsToday"], 1);
+    let active = body["dashboard"]["activeAttempts"]
+        .as_array()
+        .expect("activeAttempts");
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0]["id"], "room-7");
+    let logs = body["dashboard"]["recentLogs"]
+        .as_array()
+        .expect("recentLogs");
+    assert_eq!(logs.len(), 1);
+    assert_eq!(logs[0]["id"], "log-room-7");
+    let progress = body["dashboard"]["examProgress"]
+        .as_array()
+        .expect("examProgress");
+    assert_eq!(progress.len(), 1);
+    assert_eq!(progress[0]["total"], 1);
 }
 
 fn url_encode(value: &str) -> String {

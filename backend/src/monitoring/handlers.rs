@@ -721,7 +721,9 @@ async fn build_dashboard(
     room_scope: Option<&str>,
 ) -> Result<DashboardBody, MonitoringError> {
     let repository = MonitoringRepository::new(store.clone());
-    let counts: DashboardCounts = repository.dashboard_counts(now_ms).await?;
+    let counts: DashboardCounts = repository
+        .dashboard_counts_in_room(now_ms, room_scope)
+        .await?;
     let active = repository
         .dashboard_active_attempts_in_room(now_ms, DASHBOARD_ATTEMPT_LIMIT, room_scope)
         .await?;
@@ -733,7 +735,7 @@ async fn build_dashboard(
     // Reading the newest thousand overall is equivalent for the ten newest of
     // today and avoids an unbounded page.
     let logs: Vec<MonitoringLog> = repository
-        .recent_logs(1_000)
+        .recent_logs_in_room(1_000, room_scope)
         .await?
         .into_iter()
         .filter(|log| {
@@ -748,7 +750,7 @@ async fn build_dashboard(
         .await
         .map_err(|_| MonitoringError::Corrupt)?;
 
-    let progress_rows = dashboard_progress_rows(store, now_ms).await?;
+    let progress_rows = dashboard_progress_rows(store, now_ms, room_scope).await?;
     let exam_progress = build_exam_progress(&exams, &progress_rows, &counts.today);
     let today_exams = build_today_exams(&exams, &counts.today, now_ms);
 
@@ -778,22 +780,30 @@ async fn build_dashboard(
 async fn dashboard_progress_rows(
     store: &Store,
     now_ms: i64,
+    room_scope: Option<&str>,
 ) -> Result<Vec<ProgressRow>, MonitoringError> {
     let cutoff = format_utc_iso(now_ms.saturating_sub(DASHBOARD_WINDOW_MS));
+    let room = room_scope
+        .map(|room| SqlValue::Text(room.to_owned()))
+        .unwrap_or(SqlValue::Null);
     let rows = store
         .query(
             "SELECT exam_id, subject, \
-                SUM(CASE WHEN status = 'active' AND deadline > ? THEN 1 ELSE 0 END) \
+                SUM(CASE WHEN status = 'active' AND deadline > ?2 THEN 1 ELSE 0 END) \
                     AS active, \
                 SUM(CASE WHEN status = 'expired' \
-                          OR (status = 'active' AND deadline <= ?) THEN 1 ELSE 0 END) \
+                          OR (status = 'active' AND deadline <= ?3) THEN 1 ELSE 0 END) \
                     AS expired, \
                 SUM(CASE WHEN status = 'finished' THEN 1 ELSE 0 END) AS finished, \
                 COUNT(*) AS total \
              FROM attempts \
-             WHERE status = 'active' OR updated_at >= ? \
+             WHERE (status = 'active' OR updated_at >= ?4) \
+               AND (?1 IS NULL OR exam_room = ?1 \
+                    OR (exam_room <> '' \
+                        AND CAST(exam_room AS INTEGER) = CAST(?1 AS INTEGER))) \
              GROUP BY exam_id, subject",
             &[
+                room,
                 SqlValue::Integer(now_ms),
                 SqlValue::Integer(now_ms),
                 SqlValue::Text(cutoff),

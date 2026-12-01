@@ -72,6 +72,7 @@ struct SeedAttempt {
     student_name: String,
     nisn: String,
     client_id: String,
+    exam_room: String,
     status: &'static str,
     started_at: String,
     deadline: i64,
@@ -97,6 +98,7 @@ impl SeedAttempt {
             student_name: "Siti Aminah".to_owned(),
             nisn: format!("nisn-{id}"),
             client_id: format!("device-{id}"),
+            exam_room: String::new(),
             status,
             started_at: created_at.to_owned(),
             deadline: now_ms() + 3_600_000,
@@ -129,6 +131,11 @@ impl SeedAttempt {
         self.ended_at = Some(ended_at.into());
         self
     }
+
+    fn room(mut self, exam_room: impl Into<String>) -> Self {
+        self.exam_room = exam_room.into();
+        self
+    }
 }
 
 async fn insert_attempt(store: &Store, seed: &SeedAttempt) {
@@ -139,10 +146,10 @@ async fn insert_attempt_in(target: Exec<'_>, seed: &SeedAttempt) {
     target
         .execute(
             "INSERT INTO attempts (\
-                id, exam_id, subject, student_name, nisn, client_id, status, started_at, \
+                id, exam_id, subject, student_name, nisn, client_id, exam_room, status, started_at, \
                 deadline, violations, strikes, unlock_count, resume_count, extension_count, \
                 extended_ms, last_resume_at, ended_at, exit_reason, created_at, updated_at\
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, ?, ?, ?, ?)",
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, ?, ?, ?, ?)",
             &[
                 SqlValue::Text(seed.id.clone()),
                 SqlValue::Text(seed.exam_id.clone()),
@@ -150,6 +157,7 @@ async fn insert_attempt_in(target: Exec<'_>, seed: &SeedAttempt) {
                 SqlValue::Text(seed.student_name.clone()),
                 SqlValue::Text(seed.nisn.clone()),
                 SqlValue::Text(seed.client_id.clone()),
+                SqlValue::Text(seed.exam_room.clone()),
                 SqlValue::Text(seed.status.to_owned()),
                 SqlValue::Text(seed.started_at.clone()),
                 SqlValue::Integer(seed.deadline),
@@ -173,15 +181,26 @@ async fn insert_attempt_in(target: Exec<'_>, seed: &SeedAttempt) {
 }
 
 async fn insert_log(store: &Store, id: &str, kind: &str, created_at: &str) {
+    insert_log_for_attempt(store, id, kind, created_at, "attempt-1").await;
+}
+
+async fn insert_log_for_attempt(
+    store: &Store,
+    id: &str,
+    kind: &str,
+    created_at: &str,
+    attempt_id: &str,
+) {
     store
         .execute(
             "INSERT INTO logs (\
                 id, attempt_id, kind, reason, total_violations, student_name, nisn, \
                 subject, \"timestamp\", created_at\
-             ) VALUES (?, 'attempt-1', ?, 'Alasan', 1, 'Siti Aminah', 'nisn-1', \
+             ) VALUES (?, ?, ?, 'Alasan', 1, 'Siti Aminah', 'nisn-1', \
                        'Matematika', '15/11/2026, 12.00.00', ?)",
             &[
                 SqlValue::Text(id.to_owned()),
+                SqlValue::Text(attempt_id.to_owned()),
                 SqlValue::Text(kind.to_owned()),
                 SqlValue::Text(created_at.to_owned()),
             ],
@@ -452,6 +471,41 @@ async fn dashboard_counts_do_not_count_a_capped_page() {
     assert_eq!(counts.attempts_created_today, 1_234);
     assert_eq!(counts.finished_created_today, 0);
     assert_eq!(counts.completion_rate, 0);
+}
+
+#[tokio::test]
+async fn room_scoped_counts_and_recent_logs_exclude_other_rooms() {
+    let dir = TempDir::new().expect("temp dir");
+    let store = migrated_store(&database_path(&dir)).await;
+
+    insert_attempt(
+        &store,
+        &SeedAttempt::new("room-7", "active", NOW_ISO, NOW_ISO).room("7"),
+    )
+    .await;
+    insert_attempt(
+        &store,
+        &SeedAttempt::new("room-8", "active", NOW_ISO, NOW_ISO).room("8"),
+    )
+    .await;
+    insert_log_for_attempt(&store, "log-room-7", "violation", NOW_ISO, "room-7").await;
+    insert_log_for_attempt(&store, "log-room-8", "violation", NOW_ISO, "room-8").await;
+
+    let repository = MonitoringRepository::new(store);
+    let counts = repository
+        .dashboard_counts_in_room(now_ms(), Some("7"))
+        .await
+        .expect("room counts");
+    assert_eq!(counts.active_count, 1);
+    assert_eq!(counts.violations_today, 1);
+    assert_eq!(counts.attempts_created_today, 1);
+
+    let logs = repository
+        .recent_logs_in_room(100, Some("7"))
+        .await
+        .expect("room logs");
+    let ids: Vec<&str> = logs.iter().map(|log| log.id.as_str()).collect();
+    assert_eq!(ids, vec!["log-room-7"]);
 }
 
 // ---------------------------------------------------------------------------

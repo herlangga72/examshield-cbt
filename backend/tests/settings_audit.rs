@@ -94,6 +94,13 @@ fn superadmin_user() -> SessionUser {
     }
 }
 
+fn teacher_in_room(room: &str) -> SessionUser {
+    SessionUser {
+        assigned_room: room.to_owned(),
+        ..teacher_user()
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Settings defaults and persistence
 // ---------------------------------------------------------------------------
@@ -497,6 +504,25 @@ async fn insert_log(
         .expect("insert audit row");
 }
 
+async fn insert_attempt(store: &Store, id: &str, exam_room: &str) {
+    store
+        .execute(
+            "INSERT INTO attempts (\
+                 id, exam_id, subject, student_name, nisn, client_id, exam_room, status, \
+                 started_at, deadline, last_resume_at, created_at, updated_at\
+             ) VALUES (?1, 'exam-1', 'Matematika', 'Budi', '0099999999', ?2, ?3, 'active', \
+                       ?4, 1000, ?4, ?4, ?4)",
+            &[
+                SqlValue::Text(id.to_owned()),
+                SqlValue::Text(format!("device-{id}")),
+                SqlValue::Text(exam_room.to_owned()),
+                SqlValue::Text("2026-11-15T10:00:00.000Z".to_owned()),
+            ],
+        )
+        .await
+        .expect("insert attempt");
+}
+
 #[tokio::test]
 async fn audit_logs_are_newest_first_and_map_exact_fields() {
     let (_dir, _path, store) = fixture().await;
@@ -708,6 +734,59 @@ async fn audit_service_enforces_teacher_guard_and_parses_limit() {
         .list_logs(Some(&admin), None)
         .await
         .expect("superadmin may read logs");
+}
+
+#[tokio::test]
+async fn audit_service_limits_room_scoped_teachers_to_their_own_logs() {
+    let (_dir, _path, store) = fixture().await;
+    insert_attempt(&store, "attempt-room-7", "07").await;
+    insert_attempt(&store, "attempt-room-8", "8").await;
+    insert_log(
+        &store,
+        "log-room-7",
+        "2026-11-15T10:00:00.000Z",
+        "violation",
+        "Pindah tab",
+        1,
+        "attempt-room-7",
+        "Budi",
+    )
+    .await;
+    insert_log(
+        &store,
+        "log-room-8",
+        "2026-11-15T11:00:00.000Z",
+        "violation",
+        "Pindah tab",
+        1,
+        "attempt-room-8",
+        "Siti",
+    )
+    .await;
+
+    let service = AuditService::new(AuditRepository::new(store));
+    let teacher = teacher_in_room("7");
+
+    let logs = service
+        .list_logs(Some(&teacher), None)
+        .await
+        .expect("scoped logs");
+    assert_eq!(logs.logs.len(), 1);
+    assert_eq!(logs.logs[0].id, "log-room-7");
+
+    let violations = service
+        .violations(Some(&teacher))
+        .await
+        .expect("scoped violations");
+    assert_eq!(violations.logs.len(), 1);
+    assert_eq!(violations.logs[0].id, "log-room-7");
+
+    // An unrestricted teacher still sees both rooms.
+    let all = service
+        .violations(Some(&teacher_user()))
+        .await
+        .expect("all violations");
+    assert_eq!(all.logs.len(), 2);
 }
 
 #[tokio::test]

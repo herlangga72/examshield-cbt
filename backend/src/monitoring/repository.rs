@@ -454,33 +454,70 @@ impl MonitoringRepository {
     /// Each field is a whole-table count over a defined UTC range or effective
     /// status. No capped row list participates in these numbers.
     pub async fn dashboard_counts(&self, now_ms: i64) -> Result<DashboardCounts, MonitoringError> {
+        self.dashboard_counts_in_room(now_ms, None).await
+    }
+
+    /// Dashboard statistics restricted to one exam room.
+    ///
+    /// A room-scoped teacher must not see another room's totals, exam progress,
+    /// or violation count. Logs without an `attempt_id` cannot be attributed to
+    /// any room and are therefore excluded from a scoped count.
+    pub async fn dashboard_counts_in_room(
+        &self,
+        now_ms: i64,
+        exam_room: Option<&str>,
+    ) -> Result<DashboardCounts, MonitoringError> {
         let day = jakarta_day(now_ms);
         let cutoff_ms = now_ms.saturating_sub(OPEN_WINDOW_MS);
         let cutoff_iso = format_utc_iso(cutoff_ms);
+        let room = exam_room
+            .map(|room| SqlValue::Text(room.to_owned()))
+            .unwrap_or(SqlValue::Null);
 
         let row = self
             .store
             .query_one(
                 "SELECT \
                    (SELECT count(*) FROM attempts \
-                      WHERE status = 'active' AND deadline > ?) AS active_count, \
+                      WHERE (?1 IS NULL OR exam_room = ?1 \
+                             OR (exam_room <> '' \
+                                 AND CAST(exam_room AS INTEGER) = CAST(?1 AS INTEGER))) \
+                        AND status = 'active' AND deadline > ?2) AS active_count, \
                    (SELECT count(*) FROM attempts \
-                      WHERE (status = 'expired' OR (status = 'active' AND deadline <= ?)) \
-                        AND ((ended_at IS NOT NULL AND ended_at <> '' AND ended_at >= ?) \
-                             OR ((ended_at IS NULL OR ended_at = '') AND deadline >= ?))) \
+                      WHERE (?1 IS NULL OR exam_room = ?1 \
+                             OR (exam_room <> '' \
+                                 AND CAST(exam_room AS INTEGER) = CAST(?1 AS INTEGER))) \
+                        AND (status = 'expired' OR (status = 'active' AND deadline <= ?3)) \
+                        AND ((ended_at IS NOT NULL AND ended_at <> '' AND ended_at >= ?4) \
+                             OR ((ended_at IS NULL OR ended_at = '') AND deadline >= ?5))) \
                       AS expired_count, \
                    (SELECT count(*) FROM attempts \
-                      WHERE status = 'finished' AND ended_at IS NOT NULL \
-                        AND ended_at >= ? AND ended_at < ?) AS finished_today, \
-                   (SELECT count(*) FROM logs \
-                      WHERE kind = 'violation' AND created_at >= ? AND created_at < ?) \
+                      WHERE (?1 IS NULL OR exam_room = ?1 \
+                             OR (exam_room <> '' \
+                                 AND CAST(exam_room AS INTEGER) = CAST(?1 AS INTEGER))) \
+                        AND status = 'finished' AND ended_at IS NOT NULL \
+                        AND ended_at >= ?6 AND ended_at < ?7) AS finished_today, \
+                   (SELECT count(*) FROM logs l \
+                      WHERE l.kind = 'violation' AND l.created_at >= ?8 AND l.created_at < ?9 \
+                        AND (?1 IS NULL OR EXISTS ( \
+                              SELECT 1 FROM attempts a WHERE a.id = l.attempt_id \
+                                AND (a.exam_room = ?1 \
+                                     OR (a.exam_room <> '' \
+                                         AND CAST(a.exam_room AS INTEGER) = CAST(?1 AS INTEGER)))))) \
                       AS violations_today, \
                    (SELECT count(*) FROM attempts \
-                      WHERE created_at >= ? AND created_at < ?) AS attempts_created_today, \
+                      WHERE (?1 IS NULL OR exam_room = ?1 \
+                             OR (exam_room <> '' \
+                                 AND CAST(exam_room AS INTEGER) = CAST(?1 AS INTEGER))) \
+                        AND created_at >= ?10 AND created_at < ?11) AS attempts_created_today, \
                    (SELECT count(*) FROM attempts \
-                      WHERE created_at >= ? AND created_at < ? AND status = 'finished') \
+                      WHERE (?1 IS NULL OR exam_room = ?1 \
+                             OR (exam_room <> '' \
+                                 AND CAST(exam_room AS INTEGER) = CAST(?1 AS INTEGER))) \
+                        AND created_at >= ?12 AND created_at < ?13 AND status = 'finished') \
                       AS finished_created_today",
                 &[
+                    room,
                     SqlValue::Integer(now_ms),
                     SqlValue::Integer(now_ms),
                     SqlValue::Text(cutoff_iso),
@@ -713,16 +750,45 @@ impl MonitoringRepository {
 
     /// Newest audit rows in the legacy log shape.
     pub async fn recent_logs(&self, limit: usize) -> Result<Vec<MonitoringLog>, MonitoringError> {
+        self.recent_logs_in_room(limit, None).await
+    }
+
+    /// Newest audit rows for one exam room.
+    ///
+    /// Logs without an attempt cannot be attributed to a room and are excluded
+    /// from a scoped dashboard.
+    pub async fn recent_logs_in_room(
+        &self,
+        limit: usize,
+        exam_room: Option<&str>,
+    ) -> Result<Vec<MonitoringLog>, MonitoringError> {
         let limit = limit.clamp(1, 1_000) as i64;
-        let rows = self
-            .store
-            .query(
-                "SELECT id, created_at, \"timestamp\", student_name, nisn, subject, \
-                        reason, total_violations, kind, attempt_id \
-                 FROM logs ORDER BY created_at DESC, id DESC LIMIT ?",
-                &[SqlValue::Integer(limit)],
-            )
-            .await?;
+        let rows = match exam_room {
+            Some(room) => {
+                self.store
+                    .query(
+                        "SELECT l.id, l.created_at, l.\"timestamp\", l.student_name, l.nisn, \
+                                l.subject, l.reason, l.total_violations, l.kind, l.attempt_id \
+                         FROM logs l JOIN attempts a ON a.id = l.attempt_id \
+                         WHERE (a.exam_room = ?1 \
+                                OR (a.exam_room <> '' \
+                                    AND CAST(a.exam_room AS INTEGER) = CAST(?1 AS INTEGER))) \
+                         ORDER BY l.created_at DESC, l.id DESC LIMIT ?2",
+                        &[SqlValue::Text(room.to_owned()), SqlValue::Integer(limit)],
+                    )
+                    .await?
+            }
+            None => {
+                self.store
+                    .query(
+                        "SELECT id, created_at, \"timestamp\", student_name, nisn, subject, \
+                                reason, total_violations, kind, attempt_id \
+                         FROM logs ORDER BY created_at DESC, id DESC LIMIT ?",
+                        &[SqlValue::Integer(limit)],
+                    )
+                    .await?
+            }
+        };
         rows.iter().map(parse_log).collect()
     }
 
