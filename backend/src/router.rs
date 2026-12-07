@@ -35,7 +35,7 @@ use tracing::Level;
 // The monitoring handlers are mounted only by this router, so declaring the
 // module here keeps `crate::monitoring` free of Axum types for the standalone
 // query-layer tests that include it directly.
-#[path = "monitoring/handlers.rs"]
+#[path = "features/monitoring/handlers.rs"]
 mod monitoring_handlers;
 
 use crate::{

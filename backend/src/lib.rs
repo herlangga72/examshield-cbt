@@ -5,20 +5,17 @@
 
 #![forbid(unsafe_code)]
 
-pub mod accounts;
-pub mod attempts;
 pub mod audit;
-pub mod auth;
 pub mod config;
 pub mod error;
-pub mod exams;
-pub mod monitoring;
+pub mod features;
 pub mod page_loads;
 pub mod rate_limit;
 pub mod router;
-pub mod settings;
 pub mod storage;
 pub mod webhook;
+
+pub use features::{accounts, attempts, auth, exams, monitoring, settings};
 
 pub use config::Config;
 pub use error::ApiError;

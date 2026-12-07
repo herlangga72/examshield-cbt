@@ -133,7 +133,7 @@ impl From<TransactionMode> for libsql::TransactionBehavior {
 #[derive(Clone)]
 pub struct Store {
     _database: Arc<libsql::Database>,
-    connection: Connection,
+    connection: Arc<tokio::sync::RwLock<Connection>>,
 }
 
 impl Store {
@@ -152,7 +152,9 @@ impl Store {
         .build()
         .await
         .map_err(classify)?;
-        let connection = database.connect().map_err(classify)?;
+        let connection = Arc::new(tokio::sync::RwLock::new(
+            database.connect().map_err(classify)?,
+        ));
         Ok(Self {
             _database: Arc::new(database),
             connection,
@@ -181,21 +183,50 @@ impl Store {
         })
     }
 
+    async fn reconnect(&self) -> Result<Connection, StorageError> {
+        let mut guard = self.connection.write().await;
+        let fresh = self._database.connect().map_err(classify)?;
+        *guard = fresh.clone();
+        Ok(fresh)
+    }
+
     /// Executes one parameterized statement and returns the affected row count.
     pub async fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<u64, StorageError> {
-        self.connection
+        let conn = self.connection.read().await.clone();
+        match conn
             .execute(sql, to_libsql_params(params))
             .await
             .map_err(classify)
+        {
+            Err(StorageError::Unavailable) => {
+                let fresh = self.reconnect().await?;
+                fresh
+                    .execute(sql, to_libsql_params(params))
+                    .await
+                    .map_err(classify)
+            }
+            other => other,
+        }
     }
 
     /// Executes one parameterized indexed read.
     pub async fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Row>, StorageError> {
-        let mut rows = self
-            .connection
+        let conn = self.connection.read().await.clone();
+        let rows = match conn
             .query(sql, to_libsql_params(params))
             .await
-            .map_err(classify)?;
+            .map_err(classify)
+        {
+            Err(StorageError::Unavailable) => {
+                let fresh = self.reconnect().await?;
+                fresh
+                    .query(sql, to_libsql_params(params))
+                    .await
+                    .map_err(classify)?
+            }
+            other => other?,
+        };
+        let mut rows = rows;
         collect_rows(&mut rows).await
     }
 
@@ -210,11 +241,21 @@ impl Store {
 
     /// Begins an explicit transaction. Callers must commit or roll back.
     pub async fn begin(&self, mode: TransactionMode) -> Result<Transaction, StorageError> {
-        let inner = self
-            .connection
+        let conn = self.connection.read().await.clone();
+        let inner = match conn
             .transaction_with_behavior(mode.into())
             .await
-            .map_err(classify)?;
+            .map_err(classify)
+        {
+            Err(StorageError::Unavailable) => {
+                let fresh = self.reconnect().await?;
+                fresh
+                    .transaction_with_behavior(mode.into())
+                    .await
+                    .map_err(classify)?
+            }
+            other => other?,
+        };
         Ok(Transaction { inner })
     }
 
@@ -332,6 +373,8 @@ pub(crate) fn validate_remote_url(database_url: &str) -> Result<(), StorageError
     let authority_and_path = url
         .strip_prefix("libsql://")
         .or_else(|| url.strip_prefix("https://"))
+        .or_else(|| url.strip_prefix("http://"))
+        .or_else(|| url.strip_prefix("ws://"))
         .ok_or(StorageError::InvalidUrl)?;
     let authority = authority_and_path
         .split(['/', '?', '#'])

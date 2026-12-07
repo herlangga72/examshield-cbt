@@ -33,12 +33,12 @@ WORKDIR /app
 
 # Copy only build inputs. The repository .dockerignore also removes .env files,
 # credentials, local builds, and test artifacts from the context.
-COPY package.json bun.lock ./
-COPY *.js *.json *.toml ./
+COPY frontend/package.json frontend/bun.lock ./
+COPY frontend/*.js frontend/*.json frontend/*.toml ./
 RUN bun install --frozen-lockfile
 
-COPY src ./src
-COPY static ./static
+COPY frontend/src ./src
+COPY frontend/static ./static
 
 # adapter-static writes the SPA document and hashed assets here. Keep it
 # configurable because the exact output directory is part of the Phase F1/F2
@@ -83,7 +83,7 @@ COPY backend/Cargo.toml backend/Cargo.lock backend/rust-toolchain.toml ./
 COPY backend/src ./src
 COPY backend/migrations ./migrations
 
-RUN cargo build --release --locked --bin examshield-backend
+RUN cargo build --release --locked --bin examshield-backend --bin migrate --bin bootstrap
 
 # ---------------------------------------------------------------------------
 # Runtime: distroless, non-root, no shell, no package manager, no secrets.
@@ -100,6 +100,8 @@ ENV PORT=8080 \
 	RUST_LOG=examshield_backend=info,tower_http=info
 
 COPY --from=backend-build --chown=65532:65532 /src/target/release/examshield-backend /app/examshield-backend
+COPY --from=backend-build --chown=65532:65532 /src/target/release/migrate /app/migrate
+COPY --from=backend-build --chown=65532:65532 /src/target/release/bootstrap /app/bootstrap
 COPY --from=frontend-build --chown=65532:65532 /out/static /app/static
 
 USER 65532:65532

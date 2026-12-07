@@ -1,0 +1,30 @@
+services:
+  libsql:
+    image: ghcr.io/tursodatabase/libsql-server:latest
+    container_name: examshield-libsql
+    ports:
+      - "8081:8080"
+    environment:
+      - SQLD_NODE=primary
+    volumes:
+      - libsql_data:/var/lib/sqld
+    restart: unless-stopped
+
+  app:
+    build: .
+    image: examshield-cbt:local
+    container_name: examshield-cbt
+    depends_on:
+      - libsql
+    ports:
+      - "8080:8080"
+    env_file:
+      - .env
+    environment:
+      - TURSO_DATABASE_URL=http://libsql:8080
+      - TURSO_AUTH_TOKEN=local-dev-token
+      - COOKIE_SECURE=false
+    restart: unless-stopped
+
+volumes:
+  libsql_data:
