@@ -20,10 +20,15 @@ test('teacher settings page loads policy and saves an empty webhook', async ({ p
 	await expect(page.getByRole('heading', { name: 'Pengaturan', exact: true })).toBeVisible();
 	await expect(page.getByLabel('URL Webhook')).toHaveValue('');
 	await expect(page.getByText('Strike sebelum terkunci')).toBeVisible();
-	await expect(page.getByText('3x', { exact: true })).toBeVisible();
-	await expect(page.getByText('1.2 detik', { exact: true })).toBeVisible();
-	await expect(page.getByText('6 detik', { exact: true })).toBeVisible();
-	await expect(page.getByText('3 detik', { exact: true })).toBeVisible();
+	const strikes = page.getByLabel('Strike sebelum terkunci (1-10)');
+	await expect(strikes).toHaveValue('3');
+	await expect(strikes).toBeDisabled();
+	await expect(page.getByLabel('Keluar singkat diabaikan (ms)')).toHaveValue('1200');
+	await expect(page.getByLabel('Keluar lama langsung terkunci (ms)')).toHaveValue('6000');
+	await expect(page.getByLabel('Duplikat pelanggaran diabaikan (ms)')).toHaveValue('3000');
+	await expect(page.getByLabel('Batas muat ulang tanpa dihitung (ms)')).toHaveValue('1500');
+	await expect(page.getByLabel('Panjang alasan pelanggaran (50-200 karakter)')).toHaveValue('200');
+	await expect(page.getByRole('button', { name: 'Simpan Kebijakan' })).toHaveCount(0);
 
 	// Empty webhook keeps delivery disabled while exercising the real
 	// same-origin settings mutation and the reloaded page-load read.
