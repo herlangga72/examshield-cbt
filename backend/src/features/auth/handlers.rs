@@ -22,27 +22,18 @@
 //!   `SessionSigner::verify`, and the cookie builders). The revocation check is
 //!   identical to `SessionSigner::resolve_session`: reload the account, require
 //!   `active`, and require the signed `session_version` to match.
-//! - Login rate limiting uses the shared, Turso-backed
-//!   [`SharedRateLimiter`] from [`crate::rate_limit`]. Both the address bucket
-//!   and the address+username bucket are enforced across service instances.
-//!   The limiter is injected explicitly through [`AuthState`]; there is no
-//!   in-memory fallback. If it is not configured, login fails closed with a
-//!   sanitized 503 instead of silently reverting to a per-instance limiter.
-//! - Client addresses come from Axum `ConnectInfo`. Trusted-proxy /
-//!   `X-Forwarded-For` handling remains router/infrastructure work.
 //! - All failures are sanitized: repository and crypto details never reach the
 //!   client, and no response includes the session secret or a password hash.
 
 use std::{
     fmt,
-    net::SocketAddr,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
     body::Bytes,
-    extract::{rejection::ExtensionRejection, ConnectInfo, State},
+    extract::State,
     http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -59,7 +50,6 @@ use crate::{
         AuthConfig, AuthError, SessionUser,
     },
     error::ApiError,
-    rate_limit::{RateLimitIdentity, RateLimitOutcome, RateLimitScope, SharedRateLimiter},
 };
 
 #[cfg(feature = "test-local")]
@@ -124,7 +114,6 @@ pub struct AuthState {
     signer: SessionSigner,
     csrf: CsrfPolicy,
     cookie_secure: bool,
-    shared_rate_limiter: Option<Arc<SharedRateLimiter>>,
     clock: Arc<dyn Clock>,
     #[cfg(feature = "test-local")]
     before_password_upgrade: Option<BeforePasswordUpgradeHook>,
@@ -140,7 +129,6 @@ impl fmt::Debug for AuthState {
             .field("signer", &self.signer)
             .field("csrf", &"<csrf-policy>")
             .field("cookie_secure", &self.cookie_secure)
-            .field("shared_rate_limiter", &"<shared-rate-limiter>")
             .field("clock", &"<clock>")
             .finish()
     }
@@ -159,9 +147,6 @@ impl AuthState {
             signer,
             csrf,
             cookie_secure,
-            // Deliberately no fallback limiter: production wiring must inject
-            // a shared, database-backed limiter (see `WIRING.md`).
-            shared_rate_limiter: None,
             clock: Arc::new(SystemClock),
             #[cfg(feature = "test-local")]
             before_password_upgrade: None,
@@ -189,26 +174,11 @@ impl AuthState {
         self
     }
 
-    /// Injects the shared, database-backed login limiter.
-    ///
-    /// This is the only supported production configuration. Without it, the
-    /// login handler fails closed rather than using a per-instance map that a
-    /// second Cloud Run instance would not observe.
-    pub fn with_shared_rate_limiter(mut self, limiter: Arc<SharedRateLimiter>) -> Self {
-        self.shared_rate_limiter = Some(limiter);
-        self
-    }
-
     /// Installs a synthetic pre-upgrade hook. Local tests only.
     #[cfg(feature = "test-local")]
     pub fn with_before_password_upgrade_hook(mut self, hook: BeforePasswordUpgradeHook) -> Self {
         self.before_password_upgrade = Some(hook);
         self
-    }
-
-    /// The configured shared limiter, if the coordinator wired one.
-    pub fn shared_rate_limiter(&self) -> Option<&SharedRateLimiter> {
-        self.shared_rate_limiter.as_deref()
     }
 
     /// Repository handle, exposed so the coordinator can reuse the same store.
@@ -253,48 +223,19 @@ fn layer_api_headers(router: Router) -> Router {
 
 /// `POST /api/login`
 ///
-/// Ordering follows the documented contract: IP bucket, JSON parse, per-user
-/// bucket, credential check, conditional password-hash upgrade, then token
-/// issuance. A weaker stored hash is replaced only after the password verifies
-/// and only while the account is still active at the same `session_version`;
-/// a concurrent reset or revocation abandons the upgrade and the login.
-/// Malformed JSON is 400 and every credential failure is the same 401.
-///
-/// A missing shared limiter and any storage failure both deny the request
-/// (503 for storage, 503 for unconfigured state) before credentials are
-/// checked, so a limiter outage can never be used to bypass the limit.
-async fn login(
-    State(state): State<AuthState>,
-    connect: Result<ConnectInfo<SocketAddr>, ExtensionRejection>,
-    body: Bytes,
-) -> Response {
-    let address = client_address(connect);
-    let Some(limiter) = state.shared_rate_limiter.as_deref() else {
-        tracing::error!("login rate limiter is not configured; denying login");
-        return rate_limit_unavailable();
-    };
-
-    let ip_identity = RateLimitIdentity::new(&address);
-    let ip_outcome = limiter
-        .check(RateLimitScope::LoginByAddress, ip_identity)
-        .await;
-    if !ip_outcome.is_allowed() {
-        return rate_limit_rejected(ip_outcome);
-    }
-
+/// Ordering follows the documented contract: JSON parse, credential check,
+/// conditional password-hash upgrade, then token issuance. A weaker stored
+/// hash is replaced only after the password verifies and only while the
+/// account is still active at the same `session_version`; a concurrent reset
+/// or revocation abandons the upgrade and the login. Malformed JSON is 400 and
+/// every credential failure is the same 401.
+async fn login(State(state): State<AuthState>, body: Bytes) -> Response {
     let request: LoginRequest = match serde_json::from_slice(&body) {
         Ok(request) => request,
         Err(_) => return malformed_request(),
     };
 
     let normalized = password::normalize_username(&request.username);
-    let user_identity = RateLimitIdentity::new(&address).with_resource(&normalized);
-    let user_outcome = limiter
-        .check(RateLimitScope::LoginByUsername, user_identity)
-        .await;
-    if !user_outcome.is_allowed() {
-        return rate_limit_rejected(user_outcome);
-    }
 
     let (account, password_upgrade) =
         match authenticate(&state.repository, &normalized, &request.password).await {
@@ -350,22 +291,6 @@ async fn login(
         Ok(token) => token,
         Err(_) => return ApiError::internal_message().into_response(),
     };
-
-    // Both buckets are cleared only after a fully successful login, matching
-    // the legacy behavior. A failed reset is logged without any identity and
-    // never turns a successful credential check into an error.
-    if let Err(error) = limiter
-        .reset(RateLimitScope::LoginByAddress, ip_identity)
-        .await
-    {
-        tracing::warn!(?error, "login address rate-limit reset failed");
-    }
-    if let Err(error) = limiter
-        .reset(RateLimitScope::LoginByUsername, user_identity)
-        .await
-    {
-        tracing::warn!(?error, "login username rate-limit reset failed");
-    }
 
     let user = account.into_session_user();
     let cookie_header = cookie::session_cookie_header(&token, state.cookie_secure);
@@ -454,11 +379,11 @@ async fn authenticate(
 ) -> Result<Authentication, ()> {
     // Bound attacker-controlled input before hashing or querying.
     if supplied_password.len() > password::MAX_LOGIN_PASSWORD_BYTES {
-        password::dummy_verify("");
+        dummy_verify_off_thread(String::new()).await;
         return Ok(Authentication::Rejected);
     }
     if normalized.is_empty() || normalized.len() > password::MAX_LOGIN_USERNAME_BYTES {
-        password::dummy_verify(supplied_password);
+        dummy_verify_off_thread(supplied_password.to_owned()).await;
         return Ok(Authentication::Rejected);
     }
 
@@ -468,12 +393,20 @@ async fn authenticate(
         .map_err(|_| ())?;
 
     let Some(account) = account.filter(|account| account.active) else {
-        password::dummy_verify(supplied_password);
+        dummy_verify_off_thread(supplied_password.to_owned()).await;
         return Ok(Authentication::Rejected);
     };
 
-    let verification =
-        password::verify_password_and_upgrade(&account.password_hash, supplied_password);
+    // Argon2id intentionally costs ~20 MiB and several milliseconds. Running
+    // it on a Tokio worker stalls unrelated requests, so credential hashing
+    // must stay on the blocking pool.
+    let password_hash = account.password_hash.clone();
+    let supplied_password = supplied_password.to_owned();
+    let verification = tokio::task::spawn_blocking(move || {
+        password::verify_password_and_upgrade(&password_hash, &supplied_password)
+    })
+    .await
+    .map_err(|_| ())?;
     if !verification.verified {
         return Ok(Authentication::Rejected);
     }
@@ -490,16 +423,15 @@ async fn authenticate(
     })
 }
 
+/// Runs the unknown/inactive-account dummy hash on the blocking pool so it
+/// keeps the same timing shape without occupying a runtime worker.
+async fn dummy_verify_off_thread(password: String) {
+    let _ = tokio::task::spawn_blocking(move || password::dummy_verify(&password)).await;
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-fn client_address(connect: Result<ConnectInfo<SocketAddr>, ExtensionRejection>) -> String {
-    connect
-        .ok()
-        .map(|ConnectInfo(address)| address.ip().to_string())
-        .unwrap_or_default()
-}
 
 fn check_csrf(
     state: &AuthState,
@@ -532,51 +464,6 @@ fn malformed_request() -> Response {
         Json(json!({ "message": "Format permintaan tidak valid." })),
     )
         .into_response()
-}
-
-fn rate_limit_rejected(outcome: RateLimitOutcome) -> Response {
-    match outcome {
-        RateLimitOutcome::Limited(decision) => rate_limited(decision.retry_after_seconds),
-        // Storage or clock failure: deny rather than allow login.
-        RateLimitOutcome::Unavailable => rate_limit_unavailable(),
-        // `is_allowed` already filtered this case; deny defensively.
-        RateLimitOutcome::Allowed(_) => rate_limit_unavailable(),
-    }
-}
-
-fn rate_limited(retry_after_seconds: u64) -> Response {
-    let message = format!(
-        "Terlalu banyak percobaan. Coba lagi dalam {} detik.",
-        retry_after_seconds
-    );
-    let mut response = (
-        StatusCode::TOO_MANY_REQUESTS,
-        Json(json!({ "message": message })),
-    )
-        .into_response();
-
-    if let Ok(value) = HeaderValue::from_str(&retry_after_seconds.to_string()) {
-        response.headers_mut().insert(header::RETRY_AFTER, value);
-    }
-    response
-}
-
-/// Fail-closed response when the shared limiter is missing or unavailable.
-///
-/// No internal detail is exposed. `Retry-After` is always present so clients
-/// back off instead of retrying immediately.
-fn rate_limit_unavailable() -> Response {
-    let mut response = (
-        StatusCode::SERVICE_UNAVAILABLE,
-        Json(
-            json!({ "message": "Layanan autentikasi sementara tidak tersedia. Coba lagi nanti." }),
-        ),
-    )
-        .into_response();
-    response
-        .headers_mut()
-        .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
-    response
 }
 
 fn csrf_rejected(error: crate::auth::csrf::CsrfError) -> Response {

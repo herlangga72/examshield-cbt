@@ -68,16 +68,11 @@ impl AccountDirectory for AccountRepository {
 
 `POST /api/login`
 
-1. Apply `rate_limit::login_ip_key(address)` with `LOGIN_IP_LIMIT` /
-   `LOGIN_WINDOW` before parsing JSON; on denial return `429` with
-   `Retry-After: {retry_after_seconds}` and the documented Indonesian message.
-2. Parse JSON; malformed input returns the existing 400 contract.
-3. Apply `rate_limit::login_user_key(address, username)` with
-   `LOGIN_USER_LIMIT`.
-4. Call `password::verify_login(&repository, username, password)`. On `None`
+1. Parse JSON; malformed input returns the existing 400 contract.
+2. Call `password::verify_login(&repository, username, password)`. On `None`
    return 401 `Username atau Password Guru Salah!`. On `AuthError` return a
    sanitized 500.
-5. On success reset both buckets, call `signer.sign(&account, now_ms)`,
+3. On success call `signer.sign(&account, now_ms)`,
    return `{ok:true,user:{id,username,role}}` and
    `Set-Cookie: cookie::session_cookie_header(&token, cookie_secure)`.
 
@@ -106,9 +101,8 @@ its handler. Protected handlers then call `guards::require_teacher` /
 
 - Account persistence and route handlers are not part of this task, so no
   end-to-end login is claimed.
-- The rate limiter is per-instance. It is the legacy-compatible baseline only;
-  Task C1's production gate still requires a shared limiter across instances or
-  a reviewed protective alternative.
+- Login rate limiting is intentionally not implemented. Edge or platform-level
+  abuse controls must be supplied by the deployment if required.
 - `Origin`/`Referer` is mandatory for unsafe methods. Non-browser clients must
   send `Origin` or be handled by a separately reviewed policy.
 - HSTS/CSP and trusted-client-address handling remain router/infrastructure

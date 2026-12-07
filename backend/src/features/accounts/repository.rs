@@ -129,8 +129,12 @@ impl AccountRepository {
         let username = validate_username(&new.username)?;
         let assigned_room = validate_assigned_room(&new.assigned_room)?;
         validate_new_password(&new.password)?;
-        let password_hash =
-            password::hash_password(&new.password).map_err(|_| AccountError::Storage)?;
+        // Argon2id is intentionally expensive; keep it off the async runtime.
+        let password = new.password.clone();
+        let password_hash = tokio::task::spawn_blocking(move || password::hash_password(&password))
+            .await
+            .map_err(|_| AccountError::Storage)?
+            .map_err(|_| AccountError::Storage)?;
         let id = new_account_id()?;
 
         let transaction = self
@@ -178,7 +182,13 @@ impl AccountRepository {
         let new_hash = match patch.password.as_deref() {
             Some(value) => {
                 validate_new_password(value)?;
-                Some(password::hash_password(value).map_err(|_| AccountError::Storage)?)
+                let password = value.to_owned();
+                Some(
+                    tokio::task::spawn_blocking(move || password::hash_password(&password))
+                        .await
+                        .map_err(|_| AccountError::Storage)?
+                        .map_err(|_| AccountError::Storage)?,
+                )
             }
             None => None,
         };

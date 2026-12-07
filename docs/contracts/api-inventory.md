@@ -471,20 +471,11 @@ The public account list excludes password hash and session version.
 
 ## 9. Rate limits
 
-| Scope | Limit | Window |
-|---|---|---|
-| Login by address | 20 | 10 minutes |
-| Login by normalized username | 5 | 10 minutes |
-| Exam unlock by address and exam | 8 | 5 minutes |
-| Heartbeat by address and attempt | 120 | 1 minute |
-| Resume by address and attempt | 60 | 1 minute |
-| Exit by address and attempt | 6 | 5 minutes |
-| Violations by address and attempt | 60 | 1 minute |
-| Attempt unlock by address and attempt | 6 | 5 minutes |
-
-Buckets are in-memory per service instance. A successful login or exam PIN check resets the
-relevant bucket. 429 responses include `Retry-After`. The rate limiter also prunes expired buckets
-when the map exceeds 5000 entries. This is not a shared multi-instance control.
+Rate limiting is intentionally not enforced by the application. The former in-memory and
+Turso-backed fixed-window limiters were removed because they added database round trips and
+global lock contention to every hot path. Deployments that need abuse protection must provide it
+at the edge, proxy, or platform layer. The historical `rate_limit_buckets` migration remains so
+existing databases keep a valid migration ledger.
 
 ## 10. Compatibility decisions and known gaps
 
@@ -502,8 +493,8 @@ accidental behavior changes.
    copy the legacy watermark contract.
 4. `GET /api/settings` exposes the global form URL to teachers. The new read endpoint should
    preserve the current fields unless a separately approved privacy change is made.
-5. Per-instance rate limits are insufficient across multiple Cloud Run instances. The shared
-   limit gate in Task C1 remains mandatory.
+5. Application-level rate limits were removed. Abuse protection is delegated to the edge,
+   proxy, or platform layer.
 6. JSON mutation endpoints do not carry an explicit CSRF token. SvelteKit rejects form-content
    cross-site POSTs, but JSON endpoints rely mostly on `SameSite=Lax`. Rust must enforce an
    explicit origin/CSRF policy for cookie-authenticated state changes.

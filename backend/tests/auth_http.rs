@@ -10,11 +10,6 @@
 //! Coverage:
 //! - success status/JSON/cookie attributes for teacher login;
 //! - malformed JSON, wrong password, unknown, and inactive accounts;
-//! - per-username 429 with `Retry-After` and success bucket reset;
-//! - shared counters across two independent instances of the same local DB;
-//! - fail-closed behavior when the limiter is unconfigured or its storage is
-//!   unavailable;
-//! - bucket rows contain only opaque digests, never the address or username;
 //! - session null/user shapes, tampered and expired cookies;
 //! - revocation by disable, password change, and deletion;
 //! - same-origin CSRF enforcement and cookie deletion on logout;
@@ -39,20 +34,16 @@ use axum::{
     Router,
 };
 use config::SecretString;
-use examshield_backend::rate_limit::{
-    RateLimitHasher, RateLimitIdentity, RateLimitScope, SharedRateLimiter, SCHEMA_SQL,
-};
 use handlers::{router, AuthState, BeforePasswordUpgradeHook, Clock};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
-use storage::{migrate::split_statements, run_embedded_migrations, SqlValue, Store};
+use storage::{run_embedded_migrations, SqlValue, Store};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
 const PASSWORD: &str = "ContractGuru!23";
 const CHANGED_PASSWORD: &str = "ContractGuru!24";
 const SESSION_SECRET: &str = "0123456789abcdef0123456789abcdef";
-const RATE_LIMIT_KEY: &[u8] = b"auth-http-rate-limit-key-0123456789abcdef";
 const ALLOWED_ORIGIN: &str = "https://exam.example.com";
 const CLIENT_IP: [u8; 4] = [10, 20, 30, 40];
 
@@ -81,7 +72,6 @@ struct Fixture {
     repo: AccountRepository,
     state: AuthState,
     router: Router,
-    limiter: Arc<SharedRateLimiter>,
 }
 
 async fn fixture() -> Fixture {
@@ -97,16 +87,8 @@ async fn fixture_at(clock_ms: Option<i64>, secure: bool) -> Fixture {
     run_embedded_migrations(&store)
         .await
         .expect("apply committed migrations");
-    // The migration registry is coordinator-owned, so these tests also apply
-    // the committed rate-limit schema directly once. This keeps the login
-    // contract verified even before the registry includes `0002`.
-    ensure_rate_limit_schema(&store).await;
-
     let repo = AccountRepository::new(store.clone());
-    let limiter = Arc::new(
-        SharedRateLimiter::new(store.clone(), RATE_LIMIT_KEY).expect("build shared limiter"),
-    );
-    let state = build_state(&repo, secure, clock_ms).with_shared_rate_limiter(Arc::clone(&limiter));
+    let state = build_state(&repo, secure, clock_ms);
     let router = router(state.clone());
 
     Fixture {
@@ -116,29 +98,6 @@ async fn fixture_at(clock_ms: Option<i64>, secure: bool) -> Fixture {
         repo,
         state,
         router,
-        limiter,
-    }
-}
-
-async fn ensure_rate_limit_schema(store: &Store) {
-    let existing = store
-        .query_one(
-            "SELECT count(*) AS total FROM sqlite_master \
-             WHERE type = 'table' AND name = 'rate_limit_buckets'",
-            &[],
-        )
-        .await
-        .expect("inspect schema")
-        .and_then(|row| row.integer("total"))
-        .unwrap_or(0);
-    if existing > 0 {
-        return;
-    }
-    for statement in split_statements(SCHEMA_SQL).expect("split rate-limit schema") {
-        store
-            .execute(&statement, &[])
-            .await
-            .expect("apply rate-limit schema");
     }
 }
 
@@ -331,14 +290,6 @@ fn session_cookie(headers: &HeaderMap) -> String {
         .expect("__session cookie")
 }
 
-fn retry_after(headers: &HeaderMap) -> u64 {
-    headers[header::RETRY_AFTER]
-        .to_str()
-        .expect("retry-after header")
-        .parse::<u64>()
-        .expect("numeric retry-after")
-}
-
 fn tamper(token: &str) -> String {
     let mut bytes = token.as_bytes().to_vec();
     let last = bytes.last_mut().expect("non-empty token");
@@ -452,197 +403,6 @@ async fn malformed_json_is_400_with_the_documented_message() {
     }
 }
 
-#[tokio::test]
-async fn per_username_bucket_returns_429_with_retry_after() {
-    let fixture = fixture().await;
-    create_teacher(&fixture, "guru").await;
-
-    for attempt in 1..=5 {
-        let reply = send(&fixture.router, login_request("guru", "wrong-password")).await;
-        assert_eq!(
-            reply.status,
-            StatusCode::UNAUTHORIZED,
-            "attempt {attempt} must not be limited"
-        );
-    }
-
-    let limited = send(&fixture.router, login_request("guru", "wrong-password")).await;
-    assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
-
-    let retry_after = limited.headers[header::RETRY_AFTER]
-        .to_str()
-        .expect("retry-after")
-        .parse::<u64>()
-        .expect("numeric retry-after");
-    assert!(retry_after >= 1);
-
-    let message = limited.body["message"].as_str().expect("message string");
-    assert!(message.starts_with("Terlalu banyak percobaan. Coba lagi dalam "));
-    assert!(message.ends_with(" detik."));
-    assert!(message.contains(&retry_after.to_string()));
-    assert!(set_cookies(&limited.headers).is_empty());
-}
-
-#[tokio::test]
-async fn successful_login_resets_both_buckets() {
-    let fixture = fixture().await;
-    create_teacher(&fixture, "guru").await;
-
-    for _ in 0..4 {
-        let reply = send(&fixture.router, login_request("guru", "wrong-password")).await;
-        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
-    }
-
-    let success = send(&fixture.router, login_request("guru", PASSWORD)).await;
-    assert_eq!(success.status, StatusCode::OK);
-
-    for attempt in 1..=4 {
-        let reply = send(&fixture.router, login_request("guru", "wrong-password")).await;
-        assert_eq!(
-            reply.status,
-            StatusCode::UNAUTHORIZED,
-            "post-reset attempt {attempt} must not be limited"
-        );
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Shared rate limiter (login only)
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn login_limit_is_shared_across_independent_instances() {
-    let fixture = fixture().await;
-    create_teacher(&fixture, "guru").await;
-
-    // A second Store connection and limiter simulate another Cloud Run
-    // instance reading the same database file.
-    let second_store = Store::open_local(&fixture.db_path)
-        .await
-        .expect("open second connection to the same database");
-    let second_limiter = Arc::new(
-        SharedRateLimiter::new(second_store.clone(), RATE_LIMIT_KEY)
-            .expect("build second shared limiter"),
-    );
-    let second_router = router(
-        build_state(&AccountRepository::new(second_store), false, None)
-            .with_shared_rate_limiter(second_limiter),
-    );
-
-    // Five failures split across both instances still consume one shared
-    // address+username bucket, so the sixth attempt is denied everywhere.
-    for attempt in 1..=5 {
-        let router = if attempt % 2 == 0 {
-            &fixture.router
-        } else {
-            &second_router
-        };
-        let reply = send(router, login_request("guru", "wrong-password")).await;
-        assert_eq!(
-            reply.status,
-            StatusCode::UNAUTHORIZED,
-            "attempt {attempt} must not be limited"
-        );
-    }
-
-    for router in [&fixture.router, &second_router] {
-        let limited = send(router, login_request("guru", "wrong-password")).await;
-        assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
-        assert!(retry_after(&limited.headers) >= 1);
-        assert!(set_cookies(&limited.headers).is_empty());
-    }
-}
-
-#[tokio::test]
-async fn login_without_a_configured_limiter_fails_closed() {
-    let fixture = fixture().await;
-    create_teacher(&fixture, "guru").await;
-
-    // `AuthState` has no fallback limiter: an unwired coordinator build must
-    // deny login rather than silently enforce limits per instance.
-    let unconfigured = router(build_state(&fixture.repo, false, None));
-    let reply = send(&unconfigured, login_request("guru", PASSWORD)).await;
-
-    assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(retry_after(&reply.headers), 1);
-    assert!(set_cookies(&reply.headers).is_empty());
-    assert!(!reply.text.contains("rate_limit"));
-    assert!(!reply.text.contains(SESSION_SECRET));
-}
-
-#[tokio::test]
-async fn storage_failure_denies_login_and_preserves_retry_after() {
-    let fixture = fixture().await;
-    create_teacher(&fixture, "guru").await;
-
-    fixture
-        .store
-        .execute("DROP TABLE rate_limit_buckets", &[])
-        .await
-        .expect("simulate missing rate-limit storage");
-
-    let reply = send(&fixture.router, login_request("guru", PASSWORD)).await;
-    assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(retry_after(&reply.headers), 1);
-    assert!(set_cookies(&reply.headers).is_empty());
-    assert!(!reply.text.contains("no such table"));
-    assert!(!reply.text.contains(SESSION_SECRET));
-}
-
-#[tokio::test]
-async fn buckets_store_only_opaque_digests() {
-    let fixture = fixture().await;
-    create_teacher(&fixture, "guru").await;
-
-    for _ in 0..3 {
-        let reply = send(&fixture.router, login_request("guru", "wrong-password")).await;
-        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
-    }
-
-    let hasher = RateLimitHasher::new(RATE_LIMIT_KEY).expect("hasher");
-    let address = CLIENT_IP
-        .iter()
-        .map(u8::to_string)
-        .collect::<Vec<_>>()
-        .join(".");
-    let expected = [
-        hasher.bucket_hash(
-            RateLimitScope::LoginByAddress,
-            RateLimitIdentity::new(&address),
-        ),
-        hasher.bucket_hash(
-            RateLimitScope::LoginByUsername,
-            RateLimitIdentity::new(&address).with_resource("guru"),
-        ),
-    ];
-
-    let rows = fixture
-        .store
-        .query("SELECT bucket_hash FROM rate_limit_buckets", &[])
-        .await
-        .expect("read buckets");
-    assert_eq!(rows.len(), 2, "one address bucket and one username bucket");
-
-    let stored = rows
-        .iter()
-        .map(|row| row.text("bucket_hash").expect("bucket hash").to_owned())
-        .collect::<Vec<_>>();
-    for hash in &stored {
-        assert_eq!(hash.len(), 64);
-        assert!(hash
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
-    }
-    for hash in expected {
-        assert!(stored.contains(&hash), "expected digest is missing");
-    }
-
-    let joined = stored.join("\n");
-    assert!(!joined.contains(&address), "raw address must not be stored");
-    assert!(!joined.contains("guru"), "raw username must not be stored");
-    assert!(!joined.contains(PASSWORD));
-}
-
 // ---------------------------------------------------------------------------
 // Session resolution
 // ---------------------------------------------------------------------------
@@ -700,10 +460,7 @@ async fn expired_tokens_do_not_resolve() {
     let cookie = session_cookie(&login.headers);
 
     let future = SESSION_MAX_AGE_SECONDS * 1_000 + issued_at + 5_000;
-    let future_router = router(
-        build_state(&fixture.repo, false, Some(future))
-            .with_shared_rate_limiter(Arc::clone(&fixture.limiter)),
-    );
+    let future_router = router(build_state(&fixture.repo, false, Some(future)));
 
     let reply = send(&future_router, session_request(Some(&cookie))).await;
     assert_eq!(reply.status, StatusCode::OK);
@@ -1000,11 +757,8 @@ async fn concurrent_password_reset_wins_over_the_upgrade_and_issues_no_session()
             .expect("concurrent password reset");
         })
     });
-    let racing_router = router(
-        build_state(&fixture.repo, false, None)
-            .with_shared_rate_limiter(Arc::clone(&fixture.limiter))
-            .with_before_password_upgrade_hook(hook),
-    );
+    let racing_router =
+        router(build_state(&fixture.repo, false, None).with_before_password_upgrade_hook(hook));
 
     let reply = send(&racing_router, login_request("legacyrace", PASSWORD)).await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
@@ -1054,11 +808,8 @@ async fn concurrent_disable_wins_over_the_upgrade_and_issues_no_session() {
                 .expect("concurrent disable");
         })
     });
-    let racing_router = router(
-        build_state(&fixture.repo, false, None)
-            .with_shared_rate_limiter(Arc::clone(&fixture.limiter))
-            .with_before_password_upgrade_hook(hook),
-    );
+    let racing_router =
+        router(build_state(&fixture.repo, false, None).with_before_password_upgrade_hook(hook));
 
     let reply = send(&racing_router, login_request("legacydisable", PASSWORD)).await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
@@ -1135,11 +886,8 @@ async fn unconfirmable_upgrade_fails_closed_without_issuing_a_session() {
                 .expect("simulate storage failure during upgrade");
         })
     });
-    let failing_router = router(
-        build_state(&fixture.repo, false, None)
-            .with_shared_rate_limiter(Arc::clone(&fixture.limiter))
-            .with_before_password_upgrade_hook(hook),
-    );
+    let failing_router =
+        router(build_state(&fixture.repo, false, None).with_before_password_upgrade_hook(hook));
 
     let reply = send(&failing_router, login_request("legacystorage", PASSWORD)).await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);

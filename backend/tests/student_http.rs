@@ -200,28 +200,6 @@ async fn post_json_from(
     post_from(app, uri, &body.to_string(), address).await
 }
 
-fn assert_rate_limited(status: StatusCode, headers: &HeaderMap, body: &Value, window: u64) {
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "body: {body}");
-    let retry_after = headers
-        .get(header::RETRY_AFTER)
-        .expect("retry-after header")
-        .to_str()
-        .expect("ascii header")
-        .parse::<u64>()
-        .expect("numeric retry-after");
-    assert!(
-        (1..=window).contains(&retry_after),
-        "retry-after outside 1..={window}: {retry_after}"
-    );
-    let message = body["message"].as_str().expect("message");
-    assert!(
-        message.starts_with("Terlalu banyak percobaan. Coba lagi dalam "),
-        "message: {message}"
-    );
-    assert!(message.ends_with(" detik."), "message: {message}");
-    assert!(body.get("code").is_none());
-}
-
 fn unlock_body(client_id: &str) -> Value {
     json!({
         "pin": PIN,
@@ -918,68 +896,6 @@ async fn exam_unlock_normalizes_leading_zero_room_before_storage() {
 }
 
 // ---------------------------------------------------------------------------
-// Rate limiting
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn exam_unlock_rate_limit_returns_429_with_retry_after_and_isolates_addresses() {
-    let harness = harness().await;
-    seed_exam(&harness.store, EXAM, PIN, FORM_URL).await;
-    let uri = format!("/api/exams/{EXAM}/unlock");
-    let first = [10, 0, 0, 1];
-    let second = [10, 0, 0, 2];
-    let wrong = json!({
-        "pin": "0000",
-        "studentName": "Siti Aminah",
-        "nisn": "0012345678",
-        "clientId": CLIENT,
-    });
-
-    for _ in 0..8 {
-        let (status, _, body) = post_json_from(&harness.app, &uri, wrong.clone(), first).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "body: {body}");
-    }
-
-    let (status, headers, body) = post_json_from(&harness.app, &uri, wrong.clone(), first).await;
-    assert_rate_limited(status, &headers, &body, 300);
-
-    // A different address has its own bucket.
-    let (status, _, body) = post_json_from(&harness.app, &uri, wrong, second).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "body: {body}");
-}
-
-#[tokio::test]
-async fn successful_exam_pin_check_resets_the_address_and_exam_bucket() {
-    let harness = harness().await;
-    seed_exam(&harness.store, EXAM, PIN, FORM_URL).await;
-    let uri = format!("/api/exams/{EXAM}/unlock");
-    let address = [10, 0, 0, 3];
-    let wrong = json!({
-        "pin": "0000",
-        "studentName": "Siti Aminah",
-        "nisn": "0012345678",
-        "clientId": OTHER_CLIENT,
-    });
-
-    for _ in 0..7 {
-        let (status, _, _) = post_json_from(&harness.app, &uri, wrong.clone(), address).await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-    }
-
-    let (status, _, body) = post_json_from(&harness.app, &uri, unlock_body(CLIENT), address).await;
-    assert_eq!(status, StatusCode::OK, "body: {body}");
-
-    // The success cleared the bucket, so another full window of failures is
-    // allowed before the 429.
-    for _ in 0..8 {
-        let (status, _, body) = post_json_from(&harness.app, &uri, wrong.clone(), address).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "body: {body}");
-    }
-    let (status, headers, body) = post_json_from(&harness.app, &uri, wrong, address).await;
-    assert_rate_limited(status, &headers, &body, 300);
-}
-
-// ---------------------------------------------------------------------------
 // Student attempt unlock
 // ---------------------------------------------------------------------------
 
@@ -1138,59 +1054,6 @@ async fn attempt_unlock_reports_a_missing_server_side_code() {
     );
 }
 
-#[tokio::test]
-async fn attempt_unlock_rate_limit_returns_429_and_resets_after_success() {
-    let harness = harness().await;
-    seed_exam(&harness.store, EXAM, PIN, FORM_URL).await;
-    let id = start_attempt(&harness, CLIENT).await;
-    let code = stored_unlock_code(&harness.store, &id).await;
-    let address = [10, 0, 1, 4];
-
-    for _ in 0..5 {
-        let (status, _, body) = unlock_attempt(&harness.app, &id, CLIENT, "000000", address).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "body: {body}");
-        assert_eq!(body["code"], "wrong-code");
-    }
-
-    // The sixth request is still inside the bucket and succeeds; success
-    // clears the counter.
-    let (status, _, body) = unlock_attempt(&harness.app, &id, CLIENT, &code, address).await;
-    assert_eq!(status, StatusCode::OK, "body: {body}");
-
-    for _ in 0..6 {
-        let (status, _, body) = unlock_attempt(&harness.app, &id, CLIENT, "000000", address).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "body: {body}");
-    }
-    let (status, headers, body) =
-        unlock_attempt(&harness.app, &id, CLIENT, "000000", address).await;
-    assert_rate_limited(status, &headers, &body, 300);
-
-    // Another address is not affected by this address+attempt bucket.
-    let (status, _, body) =
-        unlock_attempt(&harness.app, &id, CLIENT, "000000", [10, 0, 1, 5]).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "body: {body}");
-
-    // A different attempt has its own bucket even for the same address.
-    seed_exam(&harness.store, "exam-2", PIN, FORM_URL).await;
-    let (status, _, body) = post_json_from(
-        &harness.app,
-        "/api/exams/exam-2/unlock",
-        json!({
-            "pin": PIN,
-            "studentName": "Budi Santoso",
-            "nisn": "0099999999",
-            "clientId": OTHER_CLIENT,
-        }),
-        address,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "body: {body}");
-    let second_id = body["attempt"]["id"].as_str().expect("second attempt id");
-    let (status, _, body) =
-        unlock_attempt(&harness.app, second_id, OTHER_CLIENT, "000000", address).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "body: {body}");
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_attempt_unlock_spends_the_code_only_once() {
     let harness = harness().await;
@@ -1232,100 +1095,4 @@ async fn concurrent_attempt_unlock_spends_the_code_only_once() {
     let stored = attempt_row(&harness.store, &id).await.expect("attempt row");
     assert_eq!(stored.integer("unlock_count"), Some(1));
     assert_eq!(log_count(&harness.store, &id, "unlock").await, 1);
-}
-
-#[tokio::test]
-async fn student_endpoint_rate_limits_use_the_documented_windows() {
-    let harness = harness().await;
-    seed_exam(&harness.store, EXAM, PIN, FORM_URL).await;
-    let id = start_attempt(&harness, CLIENT).await;
-    let address = [10, 0, 2, 1];
-
-    // Heartbeat: 120 per minute per address and attempt.
-    for _ in 0..120 {
-        let (status, _, body) = post_json_from(
-            &harness.app,
-            &format!("/api/attempts/{id}/heartbeat"),
-            json!({"clientId": CLIENT}),
-            address,
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "body: {body}");
-    }
-    let (status, headers, body) = post_json_from(
-        &harness.app,
-        &format!("/api/attempts/{id}/heartbeat"),
-        json!({"clientId": CLIENT}),
-        address,
-    )
-    .await;
-    assert_rate_limited(status, &headers, &body, 60);
-
-    // Resume: 60 per minute per address and attempt.
-    for _ in 0..60 {
-        let (status, _, body) = post_json_from(
-            &harness.app,
-            &format!("/api/attempts/{id}/resume"),
-            json!({"clientId": CLIENT}),
-            address,
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "body: {body}");
-    }
-    let (status, headers, body) = post_json_from(
-        &harness.app,
-        &format!("/api/attempts/{id}/resume"),
-        json!({"clientId": CLIENT}),
-        address,
-    )
-    .await;
-    assert_rate_limited(status, &headers, &body, 60);
-
-    // Violations: 60 per minute per address and attempt.
-    for _ in 0..60 {
-        let (status, _, body) = post_json_from(
-            &harness.app,
-            &format!("/api/attempts/{id}/violations"),
-            json!({"clientId": CLIENT, "reason": "Membuka tab"}),
-            address,
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "body: {body}");
-    }
-    let (status, headers, body) = post_json_from(
-        &harness.app,
-        &format!("/api/attempts/{id}/violations"),
-        json!({"clientId": CLIENT, "reason": "Membuka tab"}),
-        address,
-    )
-    .await;
-    assert_rate_limited(status, &headers, &body, 60);
-
-    // Exit: 6 per five minutes per address and attempt. Wrong PINs consume
-    // the bucket without ending the attempt.
-    for _ in 0..6 {
-        let (status, _, body) = post_json_from(
-            &harness.app,
-            &format!("/api/attempts/{id}/exit"),
-            json!({"clientId": CLIENT, "pin": "salah"}),
-            address,
-        )
-        .await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "body: {body}");
-    }
-    let (status, headers, body) = post_json_from(
-        &harness.app,
-        &format!("/api/attempts/{id}/exit"),
-        json!({"clientId": CLIENT, "pin": "salah"}),
-        address,
-    )
-    .await;
-    assert_rate_limited(status, &headers, &body, 300);
-    assert_eq!(
-        attempt_row(&harness.store, &id)
-            .await
-            .expect("attempt row")
-            .text("status"),
-        Some("active")
-    );
 }

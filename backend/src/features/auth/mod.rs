@@ -1,5 +1,4 @@
-//! Authentication core: passwords, signed sessions, CSRF, role guards and
-//! login rate limiting.
+//! Authentication core: passwords, signed sessions, CSRF, and role guards.
 //!
 //! This module deliberately does not own HTTP handlers, routing, or the
 //! account repository. It exposes dependency-injected primitives so the
@@ -27,7 +26,6 @@ pub mod csrf;
 pub mod guards;
 pub mod handlers;
 pub mod password;
-pub mod rate_limit;
 pub mod session;
 
 use serde::{Deserialize, Serialize};

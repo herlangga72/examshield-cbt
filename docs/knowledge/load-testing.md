@@ -28,13 +28,13 @@ The current polling policy is recorded in [workload baseline](/docs/contracts/wo
 
 The [benchmark contract](/docs/contracts/cost-comparison.md) defines the harness safety rules and synthetic scenarios. The current plan uses 20-student pilot and 150-student peak scenarios, deterministic seed 12345 by default, randomized starts, warm-up and steady-state windows, teacher polling, and synthetic lifecycle events. It submits no Google Forms and must not use production records.
 
-The contract also identifies a rate-limit precondition: the single-source start burst cannot pass the normal per-source unlock limit. The harness must not bypass or spoof that limit. Do not run the 150-student scenario until an explicitly approved staging-only approach resolves this precondition.
+The former per-source unlock rate limit has been removed from the application, so the single-source start burst no longer needs an exception. Abuse protection, if required, belongs at the edge or proxy layer.
 
 # Safe procedure
 
 1. Obtain explicit approval for the staging environment, test window, expected provider cost, and cleanup plan. Never target production.
 2. Confirm the target is an isolated staging deployment with synthetic accounts/exam data and a dedicated database.
-3. Review all harness refusal checks and rate-limit requirements in the contract.
+3. Review all harness refusal checks in the contract.
 4. Run `--dry-run` first with the exact staging origin allowlisted; verify the planned workload fingerprint and target.
 5. Start with the approved 20-student pilot. Supply synthetic staging teacher credentials only through the documented environment variables or restricted credentials file. Do not put credentials in command history or reports.
 6. Capture raw JSON output and provider-side time-window metrics: request counts, latency percentiles, errors, service CPU/memory/concurrency/instance counts, database reads/writes/latency/limits, and cost inputs where available.

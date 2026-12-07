@@ -9,7 +9,6 @@
 
 use std::path::PathBuf;
 
-use examshield_backend::rate_limit;
 use examshield_backend::storage::{
     migrate::{
         checksum_hex, embedded_migrations, run_migrations, split_statements, Migration,
@@ -18,6 +17,9 @@ use examshield_backend::storage::{
     SqlValue, Store,
 };
 use tempfile::TempDir;
+
+const RATE_LIMIT_SCHEMA_VERSION: &str = "0002_rate_limits";
+const RATE_LIMIT_SCHEMA_SQL: &str = include_str!("../migrations/0002_rate_limits.sql");
 
 fn database_path(dir: &TempDir) -> PathBuf {
     dir.path().join("migrations.db")
@@ -96,13 +98,11 @@ fn registered_migrations_match_committed_files() {
     assert_eq!(migrations[3].version, "0004_nullable_legacy_logs");
     assert_eq!(migrations[4].version, "0005_exam_room");
     assert_eq!(
-        migrations[1].version,
-        rate_limit::SCHEMA_VERSION,
+        migrations[1].version, RATE_LIMIT_SCHEMA_VERSION,
         "the registry key must match the rate-limit module"
     );
     assert_eq!(
-        migrations[1].sql,
-        rate_limit::SCHEMA_SQL,
+        migrations[1].sql, RATE_LIMIT_SCHEMA_SQL,
         "the registry must compile the exact reviewed rate-limit SQL"
     );
 
@@ -526,7 +526,7 @@ async fn rate_limit_migration_is_locally_valid() {
     let dir = TempDir::new().expect("temp dir");
     let store = open_store(&dir).await;
 
-    let statements = split_statements(rate_limit::SCHEMA_SQL)
+    let statements = split_statements(RATE_LIMIT_SCHEMA_SQL)
         .expect("the committed rate-limit SQL must split cleanly");
     assert_eq!(
         statements.len(),

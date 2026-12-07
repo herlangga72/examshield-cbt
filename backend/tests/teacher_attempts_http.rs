@@ -55,7 +55,7 @@ pub mod webhook {
     pub use examshield_backend::webhook::*;
 }
 
-#[path = "../src/attempts/teacher_handlers.rs"]
+#[path = "../src/features/attempts/teacher_handlers.rs"]
 mod teacher_handlers;
 
 use std::{

@@ -2,16 +2,16 @@
 //
 // These tests exercise only the dependency-injected core: password hashing
 // and verification, dummy-hash behavior, signed sessions, cookie attributes,
-// same-origin CSRF validation, role guards, and the login rate limiter.
+// same-origin CSRF validation, and role guards.
 //
 // Account persistence is intentionally out of scope. Tests use an in-memory
 // `AccountDirectory` fake. HTTP handler wiring is the coordinator's job.
 
-use std::{cell::RefCell, collections::HashMap, sync::OnceLock, time::Duration};
+use std::{cell::RefCell, collections::HashMap, sync::OnceLock};
 
 use examshield_backend::{
     auth::{
-        cookie, csrf::CsrfPolicy, guards, password, rate_limit, session, session::SessionSigner,
+        cookie, csrf::CsrfPolicy, guards, password, session, session::SessionSigner,
         AccountDirectory, AccountRecord, AuthError, Role, SessionUser, COOKIE_NAME,
         LEGACY_COOKIE_NAME, SESSION_MAX_AGE_SECONDS,
     },
@@ -676,97 +676,6 @@ fn security_headers_match_the_inventory() {
     );
     assert_eq!(headers.get("x-frame-options"), Some(&"DENY"));
     assert_eq!(guards::CACHE_CONTROL_NO_STORE, "no-store");
-}
-
-// ---------------------------------------------------------------------------
-// Rate limiting
-// ---------------------------------------------------------------------------
-
-#[test]
-fn rate_limit_allows_the_configured_number_then_blocks() {
-    let limiter = rate_limit::RateLimiter::new();
-    let key = rate_limit::rate_key("127.0.0.1", "login");
-
-    for index in 0..3u32 {
-        let decision = limiter.consume(&key, 3, Duration::from_secs(60));
-        assert!(decision.allowed);
-        assert_eq!(decision.remaining, 2 - index);
-    }
-
-    let blocked = limiter.consume(&key, 3, Duration::from_secs(60));
-    assert!(!blocked.allowed);
-    assert_eq!(blocked.remaining, 0);
-    assert!((1..=60).contains(&blocked.retry_after_seconds));
-}
-
-#[test]
-fn a_successful_login_reset_clears_the_bucket_immediately() {
-    let limiter = rate_limit::RateLimiter::new();
-    let key = rate_limit::rate_key("127.0.0.1", "login");
-
-    limiter.consume(&key, 1, Duration::from_secs(60));
-    assert!(!limiter.consume(&key, 1, Duration::from_secs(60)).allowed);
-
-    limiter.reset(&key);
-    assert!(limiter.consume(&key, 1, Duration::from_secs(60)).allowed);
-}
-
-#[test]
-fn separate_rate_keys_do_not_share_counters() {
-    let limiter = rate_limit::RateLimiter::new();
-
-    assert!(
-        limiter
-            .consume(
-                &rate_limit::rate_key("10.0.0.1", "login"),
-                1,
-                Duration::from_secs(60)
-            )
-            .allowed
-    );
-    assert!(
-        limiter
-            .consume(
-                &rate_limit::rate_key("10.0.0.2", "login"),
-                1,
-                Duration::from_secs(60)
-            )
-            .allowed
-    );
-    assert!(
-        !limiter
-            .consume(
-                &rate_limit::rate_key("10.0.0.1", "login"),
-                1,
-                Duration::from_secs(60)
-            )
-            .allowed
-    );
-}
-
-#[test]
-fn rate_limit_windows_expire() {
-    let limiter = rate_limit::RateLimiter::new();
-    let key = rate_limit::rate_key("192.168.1.5", "pin");
-
-    assert!(limiter.consume(&key, 1, Duration::from_millis(25)).allowed);
-    assert!(!limiter.consume(&key, 1, Duration::from_millis(25)).allowed);
-
-    std::thread::sleep(Duration::from_millis(60));
-    assert!(limiter.consume(&key, 1, Duration::from_millis(25)).allowed);
-}
-
-#[test]
-fn rate_key_scopes_by_address_and_survives_unknown_addresses() {
-    assert_eq!(rate_limit::rate_key("10.0.0.1", "login"), "login:10.0.0.1");
-    assert_eq!(rate_limit::rate_key("", "login"), "login:unknown");
-}
-
-#[test]
-fn login_rate_limit_constants_match_the_documented_baseline() {
-    assert_eq!(rate_limit::LOGIN_IP_LIMIT, 20);
-    assert_eq!(rate_limit::LOGIN_USER_LIMIT, 5);
-    assert_eq!(rate_limit::LOGIN_WINDOW, Duration::from_secs(10 * 60));
 }
 
 // ---------------------------------------------------------------------------

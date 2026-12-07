@@ -30,7 +30,7 @@ mod storage {
 
 #[path = "../src/audit/mod.rs"]
 mod audit;
-#[path = "../src/settings/mod.rs"]
+#[path = "../src/features/settings/mod.rs"]
 mod settings;
 
 use std::{collections::HashMap, sync::Arc};

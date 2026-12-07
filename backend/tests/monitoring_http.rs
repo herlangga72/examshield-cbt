@@ -70,7 +70,7 @@ pub mod storage {
     pub use examshield_backend::storage::*;
 }
 
-#[path = "../src/monitoring/handlers.rs"]
+#[path = "../src/features/monitoring/handlers.rs"]
 mod handlers;
 
 use std::{

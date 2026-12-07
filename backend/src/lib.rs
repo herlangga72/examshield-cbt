@@ -10,7 +10,6 @@ pub mod config;
 pub mod error;
 pub mod features;
 pub mod page_loads;
-pub mod rate_limit;
 pub mod router;
 pub mod storage;
 pub mod webhook;

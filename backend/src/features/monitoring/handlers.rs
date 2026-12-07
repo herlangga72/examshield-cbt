@@ -60,8 +60,8 @@
 //!
 //! # Out of scope
 //!
-//! Rate limiting remains the shared limiter's responsibility. This module never
-//! reads `.env`, the process environment, Turso, or a deployed service.
+//! This module never reads `.env`, the process environment, Turso, or a
+//! deployed service.
 
 use std::{collections::BTreeMap, sync::Arc, time::Instant};
 

@@ -53,8 +53,7 @@
 //!
 //! # Out of scope
 //!
-//! Per-address rate limiting (inventory section 9) remains the shared limiter's
-//! responsibility. The student `/unlock` endpoint lives in
+//! The student `/unlock` endpoint lives in
 //! [`crate::attempts::student_handlers`]. This module never reads `.env` or the
 //! process environment.
 

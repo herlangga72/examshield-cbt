@@ -2,8 +2,8 @@
 //!
 //! This module owns the database-facing side of the legacy `/api/exams`
 //! contract. It is deliberately limited to storage, validation helpers, and
-//! safe response shapes; HTTP routing, authentication, rate limiting, and the
-//! student unlock lifecycle live in their own modules.
+//! safe response shapes; HTTP routing, authentication, and the student unlock
+//! lifecycle live in their own modules.
 //!
 //! # Safety rules
 //!

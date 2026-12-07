@@ -23,7 +23,7 @@
 
 pub use examshield_backend::{attempts, storage};
 
-#[path = "../src/monitoring/mod.rs"]
+#[path = "../src/features/monitoring/mod.rs"]
 mod monitoring;
 
 use std::path::{Path, PathBuf};

@@ -58,7 +58,6 @@ use crate::{
     error::ApiError,
     exams::handlers::{unix_now_ms, ExamApi, SignedSessionAuth},
     page_loads::{DatabaseInfo, PageLoadsApi},
-    rate_limit::SharedRateLimiter,
     settings::handlers::{SettingsApi, SignedSessionAuth as SettingsSessionAuth},
     storage::{embedded_migrations, migrate::checksum_hex, Store},
     webhook::{HttpsWebhookTransport, WebhookDispatcher},
@@ -68,6 +67,14 @@ use monitoring_handlers::MonitoringApi;
 /// Upper bound on a session-directory lookup. A slow or wedged directory fails
 /// closed with a sanitized server error instead of holding a request open.
 const DIRECTORY_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Concurrent account lookups served by the synchronous session bridge.
+///
+/// One worker serialized every authenticated request behind a single remote
+/// query, so a burst of teacher polling could exhaust the lookup timeout while
+/// only one credential check was in flight. The bridge is I/O bound, so a small
+/// pool is enough to keep the runtime and the database pool busy.
+const DIRECTORY_WORKERS: usize = 8;
 
 /// Readiness for `/health/ready`.
 ///
@@ -244,7 +251,6 @@ impl AppState {
 pub enum StateError {
     MissingSessionSecret,
     MissingExitPin,
-    RateLimit,
     Auth(AuthError),
     Directory,
 }
@@ -254,7 +260,6 @@ impl fmt::Display for StateError {
         match self {
             Self::MissingSessionSecret => f.write_str("SESSION_SECRET is required"),
             Self::MissingExitPin => f.write_str("EXIT_PIN is required"),
-            Self::RateLimit => f.write_str("rate limiter configuration is invalid"),
             Self::Auth(error) => write!(f, "auth configuration is invalid: {error}"),
             Self::Directory => f.write_str("session directory is unavailable"),
         }
@@ -288,21 +293,14 @@ impl Services {
             config.allowed_origins.clone(),
         )
         .map_err(StateError::Auth)?;
-        // Reuse the session secret as the rate-limit HMAC key. The limiter adds
-        // its own domain separation, so only opaque digests are persisted.
-        let shared_rate_limiter = Arc::new(
-            SharedRateLimiter::new(store.clone(), secret.expose_secret().as_bytes())
-                .map_err(|_| StateError::RateLimit)?,
-        );
         let signer = SessionSigner::new(secret).map_err(StateError::Auth)?;
         let csrf = auth_config
             .csrf_policy()
             .map_err(|_| StateError::Auth(AuthError::InvalidOriginPolicy))?;
 
         let repository = AccountRepository::new(store.clone());
-        let auth_state = AuthState::from_config(repository.clone(), auth_config)
-            .map_err(StateError::Auth)?
-            .with_shared_rate_limiter(shared_rate_limiter);
+        let auth_state =
+            AuthState::from_config(repository.clone(), auth_config).map_err(StateError::Auth)?;
 
         // Account administration authenticates through the async repository
         // directly, so it never needs the blocking directory bridge. The same
@@ -423,40 +421,62 @@ struct DirectoryRequest {
 /// Bridges the async `AccountRepository` into the synchronous
 /// [`AccountDirectory`] trait used by [`SignedSessionAuth`].
 ///
-/// A dedicated OS thread owns the blocking side and enters the application
-/// Tokio runtime with `Handle::block_on`. Calling `block_on` directly from an
-/// Axum handler would panic, and blocking a runtime worker would reduce request
-/// concurrency, so the handler instead waits on a bounded channel. Lookups are
-/// serialized by one worker; this is a per-instance bridge, not a shared cache.
+/// Dedicated OS threads own the blocking side and enter the application Tokio
+/// runtime with `Handle::block_on`. Calling `block_on` directly from an Axum
+/// handler would panic, and blocking a runtime worker would reduce request
+/// concurrency, so the handler instead waits on a bounded channel. A pool of
+/// workers keeps concurrent session checks from queuing behind one another;
+/// this is a per-instance bridge, not a shared cache.
 struct AsyncDirectory {
     sender: Mutex<Option<mpsc::Sender<DirectoryRequest>>>,
-    worker: Mutex<Option<JoinHandle<()>>>,
+    workers: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl AsyncDirectory {
     fn new(repository: AccountRepository) -> Result<Self, StateError> {
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| StateError::Directory)?;
         let (sender, receiver) = mpsc::channel::<DirectoryRequest>();
-        let worker = std::thread::Builder::new()
-            .name("session-directory".to_owned())
-            .spawn(move || {
-                while let Ok(request) = receiver.recv() {
-                    let result = match request.lookup {
-                        DirectoryLookup::ById(id) => runtime
-                            .block_on(repository.find_account_by_id(&id))
-                            .map_err(|_| DirectoryUnavailable),
-                        DirectoryLookup::ByUsername(username) => runtime
-                            .block_on(repository.find_account_by_username(&username))
-                            .map_err(|_| DirectoryUnavailable),
-                    };
-                    let _ = request.reply.send(result);
-                }
-            })
-            .map_err(|_| StateError::Directory)?;
+        let receiver = Arc::new(Mutex::new(receiver));
+        let mut workers = Vec::with_capacity(DIRECTORY_WORKERS);
+        for index in 0..DIRECTORY_WORKERS {
+            let receiver = Arc::clone(&receiver);
+            let repository = repository.clone();
+            let runtime = runtime.clone();
+            let worker = std::thread::Builder::new()
+                .name(format!("session-directory-{index}"))
+                .spawn(move || {
+                    loop {
+                        // Only the receive itself is serialized. Lookups run
+                        // concurrently outside the receiver lock, so one slow
+                        // query cannot block every other worker.
+                        let request = {
+                            let receiver = match receiver.lock() {
+                                Ok(receiver) => receiver,
+                                Err(poisoned) => poisoned.into_inner(),
+                            };
+                            receiver.recv()
+                        };
+                        let Ok(request) = request else {
+                            break;
+                        };
+                        let result = match request.lookup {
+                            DirectoryLookup::ById(id) => runtime
+                                .block_on(repository.find_account_by_id(&id))
+                                .map_err(|_| DirectoryUnavailable),
+                            DirectoryLookup::ByUsername(username) => runtime
+                                .block_on(repository.find_account_by_username(&username))
+                                .map_err(|_| DirectoryUnavailable),
+                        };
+                        let _ = request.reply.send(result);
+                    }
+                })
+                .map_err(|_| StateError::Directory)?;
+            workers.push(worker);
+        }
 
         Ok(Self {
             sender: Mutex::new(Some(sender)),
-            worker: Mutex::new(Some(worker)),
+            workers: Mutex::new(workers),
         })
     }
 
@@ -495,8 +515,8 @@ impl Drop for AsyncDirectory {
         if let Ok(mut sender) = self.sender.lock() {
             let _ = sender.take();
         }
-        if let Ok(mut worker) = self.worker.lock() {
-            if let Some(worker) = worker.take() {
+        if let Ok(mut workers) = self.workers.lock() {
+            for worker in workers.drain(..) {
                 let _ = worker.join();
             }
         }
@@ -552,9 +572,6 @@ pub fn build_router(state: AppState) -> Router {
             .layer(
                 TraceLayer::new_for_http().on_failure(DefaultOnFailure::new().level(Level::DEBUG)),
             )
-            // Applies to every API surface, including the full-path student,
-            // account, and teacher routers, so rate-limit keys honor the
-            // configured trusted proxy chain and ignore spoofed headers.
             .layer(middleware::from_fn_with_state(
                 client_ip_state,
                 api_client_ip,

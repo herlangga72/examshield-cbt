@@ -29,9 +29,9 @@
 //!
 //! # Out of scope
 //!
-//! Mutations, webhook delivery, monitoring query pagination and rate limiting
-//! remain owned by their existing modules. This module never reads `.env` or a
-//! deployed service.
+//! Mutations, webhook delivery, and monitoring query pagination remain owned by
+//! their existing modules. This module never reads `.env` or a deployed
+//! service.
 
 use std::sync::Arc;
 

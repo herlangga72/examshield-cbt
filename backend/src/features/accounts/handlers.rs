@@ -50,9 +50,9 @@
 //!
 //! # Out of scope
 //!
-//! Rate limiting, trusted-proxy address handling, HSTS/CSP and login flow live
-//! in the shared router/auth modules. This module never reads `.env` or the
-//! process environment.
+//! Trusted-proxy address handling, HSTS/CSP, and login flow live in the shared
+//! router/auth modules. This module never reads `.env` or the process
+//! environment.
 
 use std::{
     future::Future,

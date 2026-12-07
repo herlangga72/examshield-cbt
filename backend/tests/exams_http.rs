@@ -25,7 +25,7 @@ mod exams {
 }
 
 #[allow(dead_code)]
-#[path = "../src/exams/handlers.rs"]
+#[path = "../src/features/exams/handlers.rs"]
 mod handlers;
 
 use std::{collections::HashMap, sync::Arc};

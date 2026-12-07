@@ -28,8 +28,8 @@
 //! mutated attempt and its event in [`AttemptError::persisted`] and
 //! [`AttemptError::events`]. Callers must commit those before responding.
 //!
-//! HTTP handlers, JSON shapes, rate limits, and DB atomicity are intentionally
-//! not implemented in this module.
+//! HTTP handlers, JSON shapes, and DB atomicity are intentionally not
+//! implemented in this module.
 
 use std::fmt;
 

@@ -10,8 +10,8 @@
 //! * `DELETE /api/exams/{id}` - teacher-only deletion;
 //! * `POST /api/exams/{id}/shuffle-pin` - teacher-only PIN rotation.
 //!
-//! The student `/unlock` lifecycle, rate limiting, and CSRF/origin enforcement
-//! are intentionally out of scope. Origin checks belong to the shared router
+//! The student `/unlock` lifecycle and CSRF/origin enforcement are
+//! intentionally out of scope. Origin checks belong to the shared router
 //! because they apply to every state-changing route.
 //!
 //! # Authorization

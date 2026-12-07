@@ -7,7 +7,7 @@
 //! cargo test --manifest-path backend/Cargo.toml --test time
 //! ```
 
-#[path = "../src/exams/time.rs"]
+#[path = "../src/features/exams/time.rs"]
 mod time;
 
 use time::*;

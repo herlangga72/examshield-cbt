@@ -80,8 +80,9 @@ async fn main() -> ExitCode {
 
     tracing::info!(%addr, "examshield backend listening");
 
-    // Supply the socket peer address so login rate limiting keys real clients.
-    // Proxies are honored only when configured through TRUSTED_PROXY_CIDRS.
+    // Supply the socket peer address so trusted-proxy handling can derive a
+    // client address. Proxies are honored only when configured through
+    // TRUSTED_PROXY_CIDRS or the authenticated edge header.
     match axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
