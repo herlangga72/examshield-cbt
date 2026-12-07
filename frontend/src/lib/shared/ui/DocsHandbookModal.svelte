@@ -44,6 +44,7 @@
 			.replace(/\n\n/g, '<br/><br/>');
 	}
 
+	/** @param {string} file */
 	async function loadChapter(file) {
 		activeChapter = file;
 		if (cache[file]) return;

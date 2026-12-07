@@ -23,7 +23,7 @@
 		"test:e2e": "node tests/e2e/run-local.mjs",
 		"test:e2e:ui": "node tests/e2e/run-local.mjs -- --ui",
 		"start": "vite preview --host 0.0.0.0",
-		"db:emulator": "npm_config_engine_strict=false npx firebase-tools emulators:start --only firestore --project demo-examshield --config firebase.json"
+		"db:emulator": "npm_config_engine_strict=false npx firebase-tools emulators:start --only firestore --project demo-examshield --config ../firebase.json"
 	},
 	"devDependencies": {
 		"@playwright/test": "^1.65.0",

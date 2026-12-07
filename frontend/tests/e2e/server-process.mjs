@@ -20,6 +20,7 @@ import { readE2eConfig } from './env.js';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(scriptDir, '..', '..');
+const repositoryRoot = path.resolve(projectRoot, '..');
 const config = readE2eConfig();
 
 // Playwright may hard-kill the webServer, so a prior run can leave a temp
@@ -130,7 +131,7 @@ child = spawn(
 	[
 		'test',
 		'--manifest-path',
-		path.join(projectRoot, 'backend', 'Cargo.toml'),
+		path.join(repositoryRoot, 'backend', 'Cargo.toml'),
 		'--features',
 		'test-local',
 		'--test',
@@ -141,7 +142,7 @@ child = spawn(
 		'--test-threads=1'
 	],
 	{
-		cwd: projectRoot,
+		cwd: repositoryRoot,
 		env,
 		stdio: ['ignore', 'pipe', 'pipe']
 	}

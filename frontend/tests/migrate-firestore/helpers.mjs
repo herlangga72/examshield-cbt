@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
-import { parseSnapshotFiles } from '../../scripts/migrate-firestore/lib/snapshot.mjs';
+import { parseSnapshotFiles } from '../../../scripts/migrate-firestore/lib/snapshot.mjs';
 
 export const FIXTURE_PATH = fileURLToPath(
 	new URL('./fixtures/synthetic-snapshot.json', import.meta.url)
@@ -15,7 +15,7 @@ export async function readFixtureObject() {
 	return JSON.parse(await readFile(FIXTURE_PATH, 'utf8'));
 }
 
-/** @returns {Promise<import('../../scripts/migrate-firestore/lib/snapshot.mjs').Snapshot>} */
+/** @returns {Promise<import('../../../scripts/migrate-firestore/lib/snapshot.mjs').Snapshot>} */
 export async function readFixtureSnapshot() {
 	return snapshotFromObject(await readFixtureObject());
 }

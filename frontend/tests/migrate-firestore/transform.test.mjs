@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { transformSnapshot } from '../../scripts/migrate-firestore/lib/transform.mjs';
-import { buildReport } from '../../scripts/migrate-firestore/lib/report.mjs';
+import { transformSnapshot } from '../../../scripts/migrate-firestore/lib/transform.mjs';
+import { buildReport } from '../../../scripts/migrate-firestore/lib/report.mjs';
 import {
 	account,
 	attempt,

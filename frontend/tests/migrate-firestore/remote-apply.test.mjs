@@ -10,8 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
 
-import { TARGET_MIGRATIONS } from '../../scripts/migrate-firestore/lib/constants.mjs';
-import { transformSnapshot } from '../../scripts/migrate-firestore/lib/transform.mjs';
+import { TARGET_MIGRATIONS } from '../../../scripts/migrate-firestore/lib/constants.mjs';
+import { transformSnapshot } from '../../../scripts/migrate-firestore/lib/transform.mjs';
 import {
 	REMOTE_APPLY_CONFIRMATION,
 	canonicalizeSql,
@@ -19,7 +19,7 @@ import {
 	readTokenFile,
 	resolveRemoteTarget,
 	runRemoteImport
-} from '../../scripts/migrate-firestore/remote-apply.mjs';
+} from '../../../scripts/migrate-firestore/remote-apply.mjs';
 import {
 	FIXTURE_PATH,
 	VALID_HASH,
@@ -29,8 +29,8 @@ import {
 } from './helpers.mjs';
 
 const exec = promisify(execFile);
-const MIGRATIONS = fileURLToPath(new URL('../../backend/migrations', import.meta.url));
-const CLI = fileURLToPath(new URL('../../scripts/migrate-firestore/remote-apply.mjs', import.meta.url));
+const MIGRATIONS = fileURLToPath(new URL('../../../backend/migrations', import.meta.url));
+const CLI = fileURLToPath(new URL('../../../scripts/migrate-firestore/remote-apply.mjs', import.meta.url));
 const TOKEN = 'test-token-0123456789';
 const PII = [
 	VALID_HASH,

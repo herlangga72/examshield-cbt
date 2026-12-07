@@ -7,13 +7,13 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
 
-import { APPLY_CONFIRMATION } from '../../scripts/migrate-firestore/lib/constants.mjs';
-import { parseArgs } from '../../scripts/migrate-firestore/migrate.mjs';
+import { APPLY_CONFIRMATION } from '../../../scripts/migrate-firestore/lib/constants.mjs';
+import { parseArgs } from '../../../scripts/migrate-firestore/migrate.mjs';
 import { FIXTURE_PATH, account } from './helpers.mjs';
 
 const exec = promisify(execFile);
-const CLI = fileURLToPath(new URL('../../scripts/migrate-firestore/migrate.mjs', import.meta.url));
-const MIGRATIONS = fileURLToPath(new URL('../../backend/migrations', import.meta.url));
+const CLI = fileURLToPath(new URL('../../../scripts/migrate-firestore/migrate.mjs', import.meta.url));
+const MIGRATIONS = fileURLToPath(new URL('../../../backend/migrations', import.meta.url));
 
 /** @param {string[]} args */
 async function run(args) {
@@ -136,7 +136,7 @@ test('parseArgs rejects missing option values', () => {
 });
 
 test('the migration tooling contains no environment, network, or Firebase access', async () => {
-	const root = fileURLToPath(new URL('../../scripts/migrate-firestore', import.meta.url));
+	const root = fileURLToPath(new URL('../../../scripts/migrate-firestore', import.meta.url));
 	const files = await walk(root);
 	const contents = await Promise.all(files.map((file) => readFile(file, 'utf8')));
 	const combined = contents.join('\n');

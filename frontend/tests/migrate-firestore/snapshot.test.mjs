@@ -45,7 +45,7 @@ test('a flat collection object is accepted', () => {
 });
 
 test('directory-style collection files and JSONL are accepted', async () => {
-	const { parseSnapshotFiles } = await import('../../scripts/migrate-firestore/lib/snapshot.mjs');
+	const { parseSnapshotFiles } = await import('../../../scripts/migrate-firestore/lib/snapshot.mjs');
 	const snapshot = parseSnapshotFiles(
 		[
 			{ name: 'accounts.json', text: JSON.stringify([account()]) },
@@ -60,7 +60,7 @@ test('directory-style collection files and JSONL are accepted', async () => {
 });
 
 test('JSONL document arrays are detected even when the file is renamed', async () => {
-	const { parseSnapshotFiles } = await import('../../scripts/migrate-firestore/lib/snapshot.mjs');
+	const { parseSnapshotFiles } = await import('../../../scripts/migrate-firestore/lib/snapshot.mjs');
 	const snapshot = parseSnapshotFiles(
 		[
 			{
@@ -148,7 +148,7 @@ test('an inline id that differs from the document id is preserved for validation
 });
 
 test('exact duplicate references across files collapse, conflicting ones remain', async () => {
-	const { parseSnapshotFiles } = await import('../../scripts/migrate-firestore/lib/snapshot.mjs');
+	const { parseSnapshotFiles } = await import('../../../scripts/migrate-firestore/lib/snapshot.mjs');
 	const first = account();
 	const snapshot = parseSnapshotFiles(
 		[
@@ -179,7 +179,7 @@ test('malformed JSON fails closed', () => {
 });
 
 test('unrecognised directory JSON files are reported, not silently ignored', async () => {
-	const { loadSnapshot } = await import('../../scripts/migrate-firestore/lib/snapshot.mjs');
+	const { loadSnapshot } = await import('../../../scripts/migrate-firestore/lib/snapshot.mjs');
 	const directory = await mkdtemp(join(tmpdir(), 'examshield-snapshot-'));
 	try {
 		await writeFile(join(directory, 'accounts.json'), JSON.stringify([account()]));

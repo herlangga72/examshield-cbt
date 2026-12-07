@@ -1,7 +1,7 @@
 {
   "hosting": {
     "site": "examshield-rust-candidate",
-    "public": "build",
+    "public": "frontend/build",
     "ignore": [
       "firebase.json",
       "firebase.production-rust.json",

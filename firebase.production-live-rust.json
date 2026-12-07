@@ -1,7 +1,7 @@
 {
   "hosting": {
     "site": "examshield-cbt-2026",
-    "public": "build",
+    "public": "frontend/build",
     "ignore": [
       "firebase.json",
       "firebase.production-rust.json",

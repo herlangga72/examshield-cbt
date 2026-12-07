@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { loadSnapshot } from '../../scripts/migrate-firestore/lib/snapshot.mjs';
-import { transformSnapshot } from '../../scripts/migrate-firestore/lib/transform.mjs';
+import { loadSnapshot } from '../../../scripts/migrate-firestore/lib/snapshot.mjs';
+import { transformSnapshot } from '../../../scripts/migrate-firestore/lib/transform.mjs';
 import {
 	EXPORT_CONFIRMATION,
 	REHEARSAL_READ_TIME_MAX_AGE_MS,
@@ -16,7 +16,7 @@ import {
 	normaliseRehearsalReadTime,
 	parseExportArgs,
 	readAccessTokenFile
-} from '../../scripts/migrate-firestore/export.mjs';
+} from '../../../scripts/migrate-firestore/export.mjs';
 import { FIXTURE_PATH } from './helpers.mjs';
 
 const PROJECT = 'synthetic-project';

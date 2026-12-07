@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { parseTimestamp } from '../../scripts/migrate-firestore/lib/time.mjs';
+import { parseTimestamp } from '../../../scripts/migrate-firestore/lib/time.mjs';
 
 test('canonical UTC ISO strings are preserved', () => {
 	const result = parseTimestamp('2026-11-16T00:00:00.000Z');

@@ -6,11 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 
-import { APPLY_CONFIRMATION } from '../../scripts/migrate-firestore/lib/constants.mjs';
-import { applyToLocalSqlite, resolveLocalTarget } from '../../scripts/migrate-firestore/lib/apply.mjs';
-import { buildReport } from '../../scripts/migrate-firestore/lib/report.mjs';
-import { buildSqlBundle, writeSqlBundle } from '../../scripts/migrate-firestore/lib/sql.mjs';
-import { transformSnapshot } from '../../scripts/migrate-firestore/lib/transform.mjs';
+import { APPLY_CONFIRMATION } from '../../../scripts/migrate-firestore/lib/constants.mjs';
+import { applyToLocalSqlite, resolveLocalTarget } from '../../../scripts/migrate-firestore/lib/apply.mjs';
+import { buildReport } from '../../../scripts/migrate-firestore/lib/report.mjs';
+import { buildSqlBundle, writeSqlBundle } from '../../../scripts/migrate-firestore/lib/sql.mjs';
+import { transformSnapshot } from '../../../scripts/migrate-firestore/lib/transform.mjs';
 import {
 	account,
 	exam,
@@ -18,7 +18,7 @@ import {
 	snapshotFromObject
 } from './helpers.mjs';
 
-const MIGRATIONS = fileURLToPath(new URL('../../backend/migrations', import.meta.url));
+const MIGRATIONS = fileURLToPath(new URL('../../../backend/migrations', import.meta.url));
 
 /** @param {() => Promise<void>} body */
 async function withTempDir(body) {

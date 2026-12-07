@@ -4,6 +4,8 @@ node_modules
 # Build & framework outputs
 /.svelte-kit
 /build
+/frontend/.svelte-kit
+/frontend/build
 /backend/target
 **/*.rs.bk
 .output
@@ -16,6 +18,10 @@ node_modules
 /playwright-report
 /blob-report
 /playwright/.cache
+/frontend/test-results
+/frontend/playwright-report
+/frontend/blob-report
+/frontend/playwright/.cache
 /.superpowers
 
 # Local databases & runtime data
