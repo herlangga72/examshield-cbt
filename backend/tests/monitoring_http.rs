@@ -70,6 +70,10 @@ pub mod storage {
     pub use examshield_backend::storage::*;
 }
 
+pub mod settings {
+    pub use examshield_backend::settings::{PolicyCache, SupervisionPolicy};
+}
+
 #[path = "../src/features/monitoring/handlers.rs"]
 mod handlers;
 

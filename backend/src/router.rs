@@ -58,7 +58,10 @@ use crate::{
     error::ApiError,
     exams::handlers::{unix_now_ms, ExamApi, SignedSessionAuth},
     page_loads::{DatabaseInfo, PageLoadsApi},
-    settings::handlers::{SettingsApi, SignedSessionAuth as SettingsSessionAuth},
+    settings::{
+        handlers::{SettingsApi, SignedSessionAuth as SettingsSessionAuth},
+        PolicyCache,
+    },
     storage::{embedded_migrations, migrate::checksum_hex, Store},
     webhook::{HttpsWebhookTransport, WebhookDispatcher},
 };
@@ -325,8 +328,10 @@ impl Services {
         // authority and Store as the other teacher surfaces.
         let settings_auth =
             SettingsSessionAuth::new(signer.clone(), Arc::clone(&directory), unix_now_ms);
-        let settings_router =
-            SettingsApi::from_store(store.clone(), settings_auth, csrf.clone()).api_router();
+        let policy_cache = PolicyCache::new();
+        let settings_router = SettingsApi::from_store(store.clone(), settings_auth, csrf.clone())
+            .with_policy(policy_cache.clone())
+            .api_router();
 
         // Student routes are unauthenticated and device-bound, but still use the
         // same Store and the configured exit PIN. There is deliberately no
@@ -352,6 +357,7 @@ impl Services {
         };
 
         let student_state = StudentState::new(store.clone())
+            .with_policy(policy_cache.clone())
             .with_exit_pin(exit_pin)
             .with_global_form_url(config.google_form_url.clone())
             .with_optional_webhook_dispatcher(webhook_dispatcher.clone());
@@ -362,6 +368,7 @@ impl Services {
         let teacher_auth =
             SignedSessionTeacherAuth::new(signer.clone(), Arc::clone(&directory), unix_now_ms);
         let teacher_router = TeacherApi::new(store.clone(), teacher_auth, csrf.clone())
+            .with_policy(policy_cache.clone())
             .with_optional_webhook_dispatcher(webhook_dispatcher)
             .router();
 
@@ -379,8 +386,9 @@ impl Services {
         // Monitoring reads use the same signed-session authority and Store as
         // the teacher mutations, so revocation and data views stay consistent.
         let monitoring_auth = SignedSessionTeacherAuth::new(signer, directory, unix_now_ms);
-        let monitoring_router =
-            MonitoringApi::new(store, monitoring_auth, Arc::new(SystemClock)).api_router();
+        let monitoring_router = MonitoringApi::new(store, monitoring_auth, Arc::new(SystemClock))
+            .with_policy(policy_cache)
+            .api_router();
 
         Ok(Self {
             auth_state,

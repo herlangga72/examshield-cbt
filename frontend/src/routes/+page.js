@@ -1,4 +1,40 @@
+import { EXAM_POLICY } from '#lib/features/exams/exam-policy.js';
+
 /** @typedef {{ id:string, subject:string, date:string, startTime:string, endTime:string, duration:number, hasForm:boolean }} PublicExam */
+
+/**
+ * @typedef {{ strikesBeforeLockdown:number, awayIgnoreMs:number, awayLockMs:number, maxViolationReasonLength:number, attemptResumeGraceMs:number, violationDedupeMs:number }} ExamPolicy
+ */
+
+/** @param {unknown} value @param {number} fallback */
+function asNumber(value, fallback) {
+	return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+/**
+ * Keep only known numeric policy fields; anything else falls back to the
+ * compiled defaults so a malformed response cannot disable proctoring.
+ * @param {unknown} value
+ * @returns {ExamPolicy}
+ */
+function toPolicy(value) {
+	const policy =
+		value && typeof value === 'object' ? /** @type {Record<string, unknown>} */ (value) : {};
+	return {
+		strikesBeforeLockdown: asNumber(
+			policy.strikesBeforeLockdown,
+			EXAM_POLICY.strikesBeforeLockdown
+		),
+		awayIgnoreMs: asNumber(policy.awayIgnoreMs, EXAM_POLICY.awayIgnoreMs),
+		awayLockMs: asNumber(policy.awayLockMs, EXAM_POLICY.awayLockMs),
+		maxViolationReasonLength: asNumber(
+			policy.maxViolationReasonLength,
+			EXAM_POLICY.maxViolationReasonLength
+		),
+		attemptResumeGraceMs: asNumber(policy.attemptResumeGraceMs, EXAM_POLICY.attemptResumeGraceMs),
+		violationDedupeMs: asNumber(policy.violationDedupeMs, EXAM_POLICY.violationDedupeMs)
+	};
+}
 
 /**
  * Keep only the fields the student page is allowed to render. The shared
@@ -31,24 +67,49 @@ function toPublicExams(value) {
  * @type {import('./$types').PageLoad}
  */
 export async function load({ fetch }) {
-	try {
-		const response = await fetch('/api/exams', {
+	const [examsResult, policyResult] = await Promise.allSettled([
+		fetch('/api/exams', {
 			method: 'GET',
 			headers: { accept: 'application/json' }
-		});
+		}),
+		fetch('/api/policy', {
+			method: 'GET',
+			headers: { accept: 'application/json' }
+		})
+	]);
 
+	/** @type {PublicExam[]} */
+	let exams = [];
+	try {
+		if (examsResult.status !== 'fulfilled') throw examsResult.reason;
+		const response = examsResult.value;
 		if (!response.ok) {
 			// Never forward the error body: it may contain server details.
 			console.warn(`[examshield] Daftar ujian tidak dapat dimuat (HTTP ${response.status}).`);
-			return { exams: [] };
+		} else {
+			const payload = await response.json().catch(() => null);
+			exams = toPublicExams(payload?.exams);
 		}
-
-		const payload = await response.json().catch(() => null);
-		return { exams: toPublicExams(payload?.exams) };
 	} catch {
 		// Offline or an aborted request: render the normal empty state instead
 		// of failing the whole page.
 		console.warn('[examshield] Daftar ujian tidak dapat dimuat (jaringan).');
-		return { exams: [] };
 	}
+
+	/** @type {ExamPolicy} */
+	let policy = toPolicy(null);
+	try {
+		if (policyResult.status !== 'fulfilled') throw policyResult.reason;
+		const response = policyResult.value;
+		if (response.ok) {
+			const payload = await response.json().catch(() => null);
+			policy = toPolicy(payload?.policy);
+		} else {
+			console.warn(`[examshield] Kebijakan pengawasan tidak dapat dimuat (HTTP ${response.status}).`);
+		}
+	} catch {
+		console.warn('[examshield] Kebijakan pengawasan tidak dapat dimuat (jaringan).');
+	}
+
+	return { exams, policy };
 }

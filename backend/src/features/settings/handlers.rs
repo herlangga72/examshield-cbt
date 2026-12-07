@@ -38,8 +38,8 @@ use serde_json::Value;
 use tracing::error;
 
 use super::{
-    repository::SettingsRepository, AdminFormSettingsPage, AdminSettingsPage, SettingsError,
-    SettingsPage,
+    repository::SettingsRepository, validate_supervision_policy, AdminFormSettingsPage,
+    AdminSettingsPage, PolicyCache, PolicyPage, SettingsError, SettingsPage, SupervisionPolicy,
 };
 use crate::{
     audit::{AuditError, AuditService},
@@ -163,6 +163,11 @@ impl SettingsService {
         Self::new(SettingsRepository::new(store))
     }
 
+    /// Access to the underlying repository for policy cache reads.
+    pub fn repository(&self) -> &SettingsRepository {
+        &self.repository
+    }
+
     /// `GET /api/settings`: teacher or superadmin.
     pub async fn get_teacher(
         &self,
@@ -219,6 +224,30 @@ impl SettingsService {
                 .admin_form_view(),
         })
     }
+
+    /// `GET /api/admin/policy`: superadmin only.
+    pub async fn get_policy(
+        &self,
+        actor: Option<&SessionUser>,
+    ) -> Result<PolicyPage, SettingsError> {
+        require_superadmin(actor).map_err(superadmin_denied)?;
+        Ok(PolicyPage {
+            policy: self.repository.get_policy().await?,
+        })
+    }
+
+    /// `POST /api/admin/policy`: superadmin only.
+    pub async fn update_policy(
+        &self,
+        actor: Option<&SessionUser>,
+        body: &Value,
+    ) -> Result<PolicyPage, SettingsError> {
+        require_superadmin(actor).map_err(superadmin_denied)?;
+        let policy = policy_from_body(body)?;
+        Ok(PolicyPage {
+            policy: self.repository.update_policy(policy).await?.policy,
+        })
+    }
 }
 
 fn teacher_denied(_: crate::auth::guards::AuthzError) -> SettingsError {
@@ -247,6 +276,31 @@ fn legacy_string(value: Option<&Value>) -> String {
     }
 }
 
+fn policy_from_body(body: &Value) -> Result<SupervisionPolicy, SettingsError> {
+    let object = body
+        .get("policy")
+        .and_then(Value::as_object)
+        .or_else(|| body.as_object())
+        .ok_or(SettingsError::InvalidPolicy)?;
+    let policy = SupervisionPolicy {
+        strikes_before_lockdown: policy_u32(object, "strikesBeforeLockdown")?,
+        away_ignore_ms: policy_u32(object, "awayIgnoreMs")?,
+        away_lock_ms: policy_u32(object, "awayLockMs")?,
+        max_violation_reason_length: policy_u32(object, "maxViolationReasonLength")?,
+        attempt_resume_grace_ms: policy_u32(object, "attemptResumeGraceMs")?,
+        violation_dedupe_ms: policy_u32(object, "violationDedupeMs")?,
+    };
+    validate_supervision_policy(policy)
+}
+
+fn policy_u32(object: &serde_json::Map<String, Value>, field: &str) -> Result<u32, SettingsError> {
+    object
+        .get(field)
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+        .ok_or(SettingsError::InvalidPolicy)
+}
+
 // ---------------------------------------------------------------------------
 // Standalone Axum integration
 // ---------------------------------------------------------------------------
@@ -268,6 +322,7 @@ pub struct SettingsApi<A> {
     audit: AuditService,
     auth: Arc<A>,
     csrf: CsrfPolicy,
+    policy: PolicyCache,
 }
 
 impl<A> Clone for SettingsApi<A> {
@@ -277,6 +332,7 @@ impl<A> Clone for SettingsApi<A> {
             audit: self.audit.clone(),
             auth: Arc::clone(&self.auth),
             csrf: self.csrf.clone(),
+            policy: self.policy.clone(),
         }
     }
 }
@@ -290,6 +346,7 @@ impl<A> SettingsApi<A> {
             audit,
             auth: Arc::new(auth),
             csrf,
+            policy: PolicyCache::new(),
         }
     }
 
@@ -301,6 +358,12 @@ impl<A> SettingsApi<A> {
             auth,
             csrf,
         )
+    }
+
+    /// Shares the process policy cache with the other services.
+    pub fn with_policy(mut self, policy: PolicyCache) -> Self {
+        self.policy = policy;
+        self
     }
 }
 
@@ -319,6 +382,11 @@ where
                 "/api/admin/settings",
                 get(get_admin_settings::<A>).post(post_admin_settings::<A>),
             )
+            .route(
+                "/api/admin/policy",
+                get(get_admin_policy::<A>).post(post_admin_policy::<A>),
+            )
+            .route("/api/policy", get(get_public_policy::<A>))
             .route("/api/logs", get(get_logs::<A>))
             .route("/api/teacher/violations", get(get_violations::<A>))
             .with_state(self)
@@ -332,6 +400,11 @@ where
                 "/admin/settings",
                 get(get_admin_settings::<A>).post(post_admin_settings::<A>),
             )
+            .route(
+                "/admin/policy",
+                get(get_admin_policy::<A>).post(post_admin_policy::<A>),
+            )
+            .route("/policy", get(get_public_policy::<A>))
             .route("/logs", get(get_logs::<A>))
             .route("/teacher/violations", get(get_violations::<A>))
             .with_state(self)
@@ -420,6 +493,53 @@ async fn post_admin_settings<A: SettingsAuth>(
     };
     match api.settings.update_google_form(actor.as_ref(), &body).await {
         Ok(page) => json_response(StatusCode::OK, page),
+        Err(error) => settings_failure(error),
+    }
+}
+
+async fn get_public_policy<A: SettingsAuth>(State(api): State<SettingsApi<A>>) -> Response {
+    let policy = api.policy.get(api.settings.repository().store()).await;
+    json_response(StatusCode::OK, PolicyPage { policy })
+}
+
+async fn get_admin_policy<A: SettingsAuth>(
+    State(api): State<SettingsApi<A>>,
+    headers: HeaderMap,
+) -> Response {
+    let actor = match resolve_actor(&api, &headers) {
+        Ok(actor) => actor,
+        Err(_) => return internal_failure(),
+    };
+    match api.settings.get_policy(actor.as_ref()).await {
+        Ok(page) => json_response(StatusCode::OK, page),
+        Err(error) => settings_failure(error),
+    }
+}
+
+async fn post_admin_policy<A: SettingsAuth>(
+    State(api): State<SettingsApi<A>>,
+    headers: HeaderMap,
+    payload: Result<Json<Value>, JsonRejection>,
+) -> Response {
+    let actor = match resolve_actor(&api, &headers) {
+        Ok(actor) => actor,
+        Err(_) => return internal_failure(),
+    };
+    if let Err(_denied) = require_superadmin(actor.as_ref()) {
+        return settings_failure(SettingsError::SuperadminRequired);
+    }
+    if let Err(error) = check_mutation_csrf(&api, &headers) {
+        return csrf_failure(error);
+    }
+    let Json(body) = match payload {
+        Ok(payload) => payload,
+        Err(_) => return invalid_json(),
+    };
+    match api.settings.update_policy(actor.as_ref(), &body).await {
+        Ok(page) => {
+            api.policy.set(page.policy).await;
+            json_response(StatusCode::OK, page)
+        }
         Err(error) => settings_failure(error),
     }
 }

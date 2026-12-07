@@ -44,8 +44,9 @@ use audit::{
 use auth::{Role, SessionUser};
 use serde_json::json;
 use settings::{
-    validate_google_form_url, validate_webhook_url, AdminFormSettingsPage, AdminSettingsPage,
-    SettingsError, SettingsPage, SettingsRepository, SettingsService,
+    validate_google_form_url, validate_supervision_policy, validate_webhook_url,
+    AdminFormSettingsPage, AdminSettingsPage, SettingsError, SettingsPage, SettingsRepository,
+    SettingsService, SupervisionPolicy,
 };
 use std::path::{Path, PathBuf};
 use storage::{run_embedded_migrations, SqlValue, Store};
@@ -113,12 +114,99 @@ async fn missing_settings_row_returns_legacy_defaults() {
     let settings = repository.get().await.expect("read defaults");
     assert_eq!(settings.google_form_url, "");
     assert_eq!(settings.webhook_url, "");
+    assert_eq!(settings.policy, SupervisionPolicy::default());
     assert!(settings.initialized);
     assert!(
         settings.updated_at.ends_with('Z') && settings.updated_at.contains('T'),
         "default updatedAt must be a UTC ISO timestamp: {}",
         settings.updated_at
     );
+}
+
+#[tokio::test]
+async fn policy_defaults_and_updates_persist_without_touching_urls() {
+    let (_dir, path, store) = fixture().await;
+    let repository = SettingsRepository::new(store);
+
+    assert_eq!(
+        repository.get_policy().await.expect("default policy"),
+        SupervisionPolicy::default()
+    );
+
+    repository
+        .update_webhook_url(VALID_WEBHOOK)
+        .await
+        .expect("store webhook");
+    repository
+        .update_google_form_url(VALID_FORM)
+        .await
+        .expect("store form url");
+
+    let policy = SupervisionPolicy {
+        strikes_before_lockdown: 5,
+        away_ignore_ms: 800,
+        away_lock_ms: 4_000,
+        max_violation_reason_length: 120,
+        attempt_resume_grace_ms: 2_000,
+        violation_dedupe_ms: 5_000,
+    };
+    let updated = repository
+        .update_policy(policy)
+        .await
+        .expect("store policy");
+    assert_eq!(updated.policy, policy);
+    assert_eq!(updated.webhook_url, VALID_WEBHOOK);
+    assert_eq!(updated.google_form_url, VALID_FORM);
+
+    let reopened = SettingsRepository::new(open_migrated(&path).await);
+    assert_eq!(
+        reopened.get_policy().await.expect("persisted policy"),
+        policy
+    );
+
+    // URL updates must not reset the policy.
+    reopened
+        .update_webhook_url("")
+        .await
+        .expect("clear webhook");
+    assert_eq!(
+        reopened.get_policy().await.expect("policy survives"),
+        policy
+    );
+}
+
+#[tokio::test]
+async fn repository_rejects_invalid_policy_without_writing() {
+    let (_dir, _path, store) = fixture().await;
+    let repository = SettingsRepository::new(store);
+    let before = repository.get().await.expect("read settings");
+
+    for policy in [
+        SupervisionPolicy {
+            strikes_before_lockdown: 0,
+            ..SupervisionPolicy::default()
+        },
+        SupervisionPolicy {
+            away_lock_ms: 1_000,
+            away_ignore_ms: 2_000,
+            ..SupervisionPolicy::default()
+        },
+        SupervisionPolicy {
+            max_violation_reason_length: 10,
+            ..SupervisionPolicy::default()
+        },
+    ] {
+        assert_eq!(
+            validate_supervision_policy(policy),
+            Err(SettingsError::InvalidPolicy)
+        );
+        assert_eq!(
+            repository.update_policy(policy).await.expect_err("invalid"),
+            SettingsError::InvalidPolicy
+        );
+    }
+
+    assert_eq!(repository.get().await.expect("unchanged"), before);
 }
 
 #[tokio::test]

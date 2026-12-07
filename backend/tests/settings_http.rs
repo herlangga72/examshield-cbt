@@ -616,6 +616,144 @@ async fn admin_settings_are_superadmin_only_with_the_legacy_projection() {
 // GET /api/logs
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Supervision policy
+// ---------------------------------------------------------------------------
+
+fn policy_body(strikes: u32) -> Value {
+    json!({
+        "policy": {
+            "strikesBeforeLockdown": strikes,
+            "awayIgnoreMs": 2_000,
+            "awayLockMs": 9_000,
+            "maxViolationReasonLength": 120,
+            "attemptResumeGraceMs": 500,
+            "violationDedupeMs": 4_000
+        }
+    })
+}
+
+#[tokio::test]
+async fn public_policy_read_is_anonymous_and_returns_defaults() {
+    let fixture = Fixture::new().await;
+
+    let public = send(&fixture.router, get("/api/policy", &[])).await;
+    assert_eq!(public.status, StatusCode::OK);
+    assert_eq!(
+        sorted_keys(&public.body["policy"]),
+        vec![
+            "attemptResumeGraceMs",
+            "awayIgnoreMs",
+            "awayLockMs",
+            "maxViolationReasonLength",
+            "strikesBeforeLockdown",
+            "violationDedupeMs",
+        ]
+    );
+    assert_eq!(public.body["policy"]["strikesBeforeLockdown"], 3);
+    assert_eq!(public.body["policy"]["awayIgnoreMs"], 1_200);
+    assert_eq!(public.body["policy"]["awayLockMs"], 6_000);
+    assert_eq!(public.body["policy"]["maxViolationReasonLength"], 200);
+    assert_eq!(public.body["policy"]["attemptResumeGraceMs"], 1_500);
+    assert_eq!(public.body["policy"]["violationDedupeMs"], 3_000);
+}
+
+#[tokio::test]
+async fn policy_updates_are_superadmin_only_and_reach_the_public_route() {
+    let fixture = Fixture::new().await;
+
+    let anonymous = send(
+        &fixture.router,
+        post("/api/admin/policy", &[], policy_body(4)),
+    )
+    .await;
+    assert_eq!(anonymous.status, StatusCode::FORBIDDEN);
+
+    let teacher = send(
+        &fixture.router,
+        post(
+            "/api/admin/policy",
+            &mutation_header(&fixture.teacher_cookie()),
+            policy_body(4),
+        ),
+    )
+    .await;
+    assert_eq!(teacher.status, StatusCode::FORBIDDEN);
+    assert_eq!(teacher.body["message"], SUPERADMIN_DENIED_MESSAGE);
+
+    let admin_read = send(
+        &fixture.router,
+        get(
+            "/api/admin/policy",
+            &session_header(&fixture.admin_cookie()),
+        ),
+    )
+    .await;
+    assert_eq!(admin_read.status, StatusCode::OK);
+    assert_eq!(admin_read.body["policy"]["strikesBeforeLockdown"], 3);
+
+    let updated = send(
+        &fixture.router,
+        post(
+            "/api/admin/policy",
+            &mutation_header(&fixture.admin_cookie()),
+            policy_body(4),
+        ),
+    )
+    .await;
+    assert_eq!(updated.status, StatusCode::OK);
+    assert_eq!(updated.body["policy"]["strikesBeforeLockdown"], 4);
+    assert_security_headers(&updated);
+
+    let public = send(&fixture.router, get("/api/policy", &[])).await;
+    assert_eq!(public.status, StatusCode::OK);
+    assert_eq!(public.body["policy"]["strikesBeforeLockdown"], 4);
+    assert_eq!(public.body["policy"]["awayLockMs"], 9_000);
+
+    // The write is persisted, not only cached in the serving process.
+    let repository = settings::SettingsRepository::new(fixture.store.clone());
+    let stored = repository.get_policy().await.expect("read stored policy");
+    assert_eq!(stored.strikes_before_lockdown, 4);
+    assert_eq!(stored.max_violation_reason_length, 120);
+}
+
+#[tokio::test]
+async fn invalid_policy_is_rejected_with_the_legacy_message() {
+    let fixture = Fixture::new().await;
+
+    let zero_strikes = send(
+        &fixture.router,
+        post(
+            "/api/admin/policy",
+            &mutation_header(&fixture.admin_cookie()),
+            policy_body(0),
+        ),
+    )
+    .await;
+    assert_eq!(zero_strikes.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        zero_strikes.body["message"],
+        "Kebijakan pengawasan tidak valid."
+    );
+
+    let mut lock_below_ignore = policy_body(3);
+    lock_below_ignore["policy"]["awayLockMs"] = json!(1_000);
+    let inverted = send(
+        &fixture.router,
+        post(
+            "/api/admin/policy",
+            &mutation_header(&fixture.admin_cookie()),
+            lock_below_ignore,
+        ),
+    )
+    .await;
+    assert_eq!(inverted.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        inverted.body["message"],
+        "Kebijakan pengawasan tidak valid."
+    );
+}
+
 #[tokio::test]
 async fn logs_require_teacher_and_clamp_the_limit() {
     let fixture = Fixture::new().await;

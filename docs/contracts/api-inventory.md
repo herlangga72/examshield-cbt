@@ -81,6 +81,9 @@ role, expected status, expected response shape and expected headers.
 | POST | `/api/settings` | teacher | 200 `{settings}` | 400, 401 |
 | GET | `/api/admin/settings` | superadmin | 200 `{settings}` | 401, 403 |
 | POST | `/api/admin/settings` | superadmin | 200 `{settings}` | 400, 401, 403 |
+| GET | `/api/policy` | public | 200 `{policy}` | none |
+| GET | `/api/admin/policy` | superadmin | 200 `{policy}` | 401, 403 |
+| POST | `/api/admin/policy` | superadmin | 200 `{policy}` | 400, 401, 403 |
 | GET | `/api/admin/accounts` | superadmin | 200 `{accounts}` | 401, 403 |
 | POST | `/api/admin/accounts` | superadmin | 201 `{account}` | 400, 401, 403, 409 |
 | PATCH | `/api/admin/accounts/:id` | superadmin | 200 `{account}` | 400, 401, 403, 404, 409 |
@@ -354,6 +357,24 @@ Superadmin only. GET returns `{settings:{googleFormUrl,webhookUrl}}`. POST accep
 `{googleFormUrl}` only, allows empty string, and otherwise requires a parseable `http:` or `https:`
 URL. Invalid value returns 400 `"URL Google Form tidak valid."` The response contains only
 `{settings:{googleFormUrl}}`.
+
+### GET `/api/policy`
+
+Public. Returns the editable supervision policy stored in the singleton `settings` row:
+`{policy:{strikesBeforeLockdown,awayIgnoreMs,awayLockMs,maxViolationReasonLength,attemptResumeGraceMs,violationDedupeMs}}`.
+The student proctoring client reads this endpoint and falls back to compiled defaults when the
+request fails. Values are cached in-process for 15 seconds, so a save converges across instances
+within that window.
+
+### GET and POST `/api/admin/policy`
+
+Superadmin only. GET returns the same `{policy}` projection. POST accepts `{policy:{...}}` with all
+six numeric fields and returns the stored policy. Bounds: strikes 1 through 10; `awayIgnoreMs` 0
+through 60000; `awayLockMs` 0 through 300000 and greater than `awayIgnoreMs`;
+`maxViolationReasonLength` 50 through 200; `attemptResumeGraceMs` 0 through 10000;
+`violationDedupeMs` 0 through 60000. Invalid values return 400
+`"Kebijakan pengawasan tidak valid."` A successful save updates the serving instance's cache
+immediately.
 
 ### GET and POST `/api/admin/accounts`
 

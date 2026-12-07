@@ -78,7 +78,7 @@ use crate::{
     attempts::{
         lifecycle::AttemptError,
         model::{
-            effective_status, is_locked, normalize_exam_room, remaining_seconds,
+            effective_status, is_locked_with, normalize_exam_room, remaining_seconds,
             rotate_unlock_code, Attempt, AttemptStatus,
         },
         repository::{AttemptRepository, AttemptRepositoryError},
@@ -90,6 +90,7 @@ use crate::{
         AccountDirectory, AuthError, SessionUser,
     },
     exams::time::format_utc_iso,
+    settings::{PolicyCache, SupervisionPolicy},
     storage::Store,
     webhook::{dispatch_events, EventWebhookDispatcher},
 };
@@ -246,6 +247,7 @@ pub struct TeacherApi<A> {
     clock: Arc<dyn Clock>,
     codes: Arc<dyn UnlockCodeSource>,
     webhook: Option<Arc<dyn EventWebhookDispatcher>>,
+    policy: PolicyCache,
 }
 
 impl<A> Clone for TeacherApi<A> {
@@ -257,6 +259,7 @@ impl<A> Clone for TeacherApi<A> {
             clock: Arc::clone(&self.clock),
             codes: Arc::clone(&self.codes),
             webhook: self.webhook.as_ref().map(Arc::clone),
+            policy: self.policy.clone(),
         }
     }
 }
@@ -272,12 +275,23 @@ impl<A: TeacherAuth> TeacherApi<A> {
             clock: Arc::new(SystemClock),
             codes: Arc::new(SecureUnlockCodes),
             webhook: None,
+            policy: PolicyCache::new(),
         }
     }
 
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
         self
+    }
+
+    /// Shares the process policy cache with this API.
+    pub fn with_policy(mut self, policy: PolicyCache) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    fn repository(&self) -> AttemptRepository {
+        AttemptRepository::new(self.store.clone()).with_policy(self.policy.clone())
     }
 
     pub fn with_unlock_codes(mut self, codes: Arc<dyn UnlockCodeSource>) -> Self {
@@ -372,14 +386,16 @@ async fn extend<A: TeacherAuth>(
     let minutes = coerce_number_as_integer(body.get("minutes")).unwrap_or(i64::MIN);
     let reason = field_string(&body, "reason");
 
-    let repository = AttemptRepository::new(api.store.clone());
+    let repository = api.repository();
     if let Err(error) = ensure_room_access(&repository, &id, &actor).await {
         return error.into_response();
     }
     match repository.extend(&id, minutes, &reason, api.now()).await {
         Ok(result) => {
             dispatch_webhook(&api, &result.events);
-            let body = TeacherAttemptBody::from_attempt(&result.attempt, api.now());
+            let policy = api.policy.get(&api.store).await;
+            let body =
+                TeacherAttemptBody::from_attempt_with_policy(&result.attempt, api.now(), &policy);
             json_response(StatusCode::OK, json!({ "ok": true, "attempt": body }))
         }
         Err(error) => repository_failure(error, api.webhook.as_ref()),
@@ -396,14 +412,16 @@ async fn force_end<A: TeacherAuth>(
         Err(error) => return error.into_response(),
     };
 
-    let repository = AttemptRepository::new(api.store.clone());
+    let repository = api.repository();
     if let Err(error) = ensure_room_access(&repository, &id, &actor).await {
         return error.into_response();
     }
     match repository.force_end(&id, api.now()).await {
         Ok(result) => {
             dispatch_webhook(&api, &result.events);
-            let body = TeacherAttemptBody::from_attempt(&result.attempt, api.now());
+            let policy = api.policy.get(&api.store).await;
+            let body =
+                TeacherAttemptBody::from_attempt_with_policy(&result.attempt, api.now(), &policy);
             json_response(StatusCode::OK, json!({ "ok": true, "attempt": body }))
         }
         Err(error) => repository_failure(error, api.webhook.as_ref()),
@@ -420,7 +438,7 @@ async fn teacher_unlock<A: TeacherAuth>(
         Err(error) => return error.into_response(),
     };
 
-    let repository = AttemptRepository::new(api.store.clone());
+    let repository = api.repository();
     // The pre-read only supplies the previous code to the rotation helper. The
     // state decision and code write still happen under the repository's
     // serialized transaction.
@@ -445,7 +463,9 @@ async fn teacher_unlock<A: TeacherAuth>(
     match repository.teacher_unlock(&id, &code, api.now()).await {
         Ok(result) => {
             dispatch_webhook(&api, &result.events);
-            let body = TeacherAttemptBody::from_attempt(&result.attempt, api.now());
+            let policy = api.policy.get(&api.store).await;
+            let body =
+                TeacherAttemptBody::from_attempt_with_policy(&result.attempt, api.now(), &policy);
             json_response(StatusCode::OK, json!({ "ok": true, "attempt": body }))
         }
         Err(error) => repository_failure(error, api.webhook.as_ref()),
@@ -462,7 +482,7 @@ async fn unlock_code<A: TeacherAuth>(
         Err(error) => return error.into_response(),
     };
 
-    let repository = AttemptRepository::new(api.store.clone());
+    let repository = api.repository();
     let previous = match repository.get(&id).await {
         Ok(attempt) => attempt,
         Err(error) => return repository_failure(error, api.webhook.as_ref()),
@@ -484,7 +504,9 @@ async fn unlock_code<A: TeacherAuth>(
     match repository.refresh_unlock_code(&id, &code, api.now()).await {
         Ok(result) => {
             dispatch_webhook(&api, &result.events);
-            let body = TeacherAttemptBody::from_attempt(&result.attempt, api.now());
+            let policy = api.policy.get(&api.store).await;
+            let body =
+                TeacherAttemptBody::from_attempt_with_policy(&result.attempt, api.now(), &policy);
             json_response(StatusCode::OK, json!({ "ok": true, "attempt": body }))
         }
         Err(error) => repository_failure(error, api.webhook.as_ref()),
@@ -603,6 +625,15 @@ pub struct TeacherAttemptBody {
 
 impl TeacherAttemptBody {
     pub fn from_attempt(attempt: &Attempt, now: i64) -> Self {
+        Self::from_attempt_with_policy(attempt, now, &SupervisionPolicy::default())
+    }
+
+    /// Renders with the configured strike threshold.
+    pub fn from_attempt_with_policy(
+        attempt: &Attempt,
+        now: i64,
+        policy: &SupervisionPolicy,
+    ) -> Self {
         Self {
             id: attempt.id.clone(),
             exam_id: attempt.exam_id.clone(),
@@ -626,7 +657,7 @@ impl TeacherAttemptBody {
             extended_ms: attempt.extended_ms,
             last_extended_at: attempt.last_extended_at.map(format_utc_iso),
             last_extension_reason: attempt.last_extension_reason.clone(),
-            locked: is_locked(attempt),
+            locked: is_locked_with(attempt, policy),
             unlock_code: attempt.unlock_code.clone(),
             last_violation_at: attempt.last_violation_at.map(format_utc_iso),
             last_violation_reason: attempt.last_violation_reason.clone(),

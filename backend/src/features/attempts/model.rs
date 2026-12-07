@@ -12,6 +12,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::settings::SupervisionPolicy;
+
 /// App switches or Back presses allowed before the exam screen locks.
 pub const STRIKES_BEFORE_LOCKDOWN: u32 = 3;
 /// Maximum accepted violation/extension reason length.
@@ -167,6 +169,11 @@ pub fn remaining_seconds(attempt: &Attempt, now: i64) -> i64 {
 /// Whether strike escalation has reached the lockdown threshold.
 pub fn is_locked(attempt: &Attempt) -> bool {
     attempt.strikes >= STRIKES_BEFORE_LOCKDOWN
+}
+
+/// Whether strike escalation has reached the configured threshold.
+pub fn is_locked_with(attempt: &Attempt, policy: &SupervisionPolicy) -> bool {
+    attempt.strikes >= policy.strikes_before_lockdown
 }
 
 /// `String.prototype.trim` followed by `slice(0, max)` for the ASCII/Unicode
@@ -341,6 +348,15 @@ pub struct TeacherAttempt {
 
 impl TeacherAttempt {
     pub fn from_attempt(attempt: &Attempt, now: i64) -> Self {
+        Self::from_attempt_with_policy(attempt, now, &SupervisionPolicy::default())
+    }
+
+    /// Teacher projection using the editable strike threshold.
+    pub fn from_attempt_with_policy(
+        attempt: &Attempt,
+        now: i64,
+        policy: &SupervisionPolicy,
+    ) -> Self {
         Self {
             id: attempt.id.clone(),
             exam_id: attempt.exam_id.clone(),
@@ -364,7 +380,7 @@ impl TeacherAttempt {
             extended_ms: attempt.extended_ms,
             last_extended_at: attempt.last_extended_at,
             last_extension_reason: attempt.last_extension_reason.clone(),
-            locked: is_locked(attempt),
+            locked: is_locked_with(attempt, policy),
             unlock_code: attempt.unlock_code.clone(),
             last_violation_at: attempt.last_violation_at,
             last_violation_reason: attempt.last_violation_reason.clone(),

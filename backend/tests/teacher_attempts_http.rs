@@ -55,6 +55,10 @@ pub mod webhook {
     pub use examshield_backend::webhook::*;
 }
 
+pub mod settings {
+    pub use examshield_backend::settings::{PolicyCache, SupervisionPolicy};
+}
+
 #[path = "../src/features/attempts/teacher_handlers.rs"]
 mod teacher_handlers;
 

@@ -34,10 +34,11 @@
 use std::fmt;
 
 use super::model::{
-    effective_status, is_locked, normalise_unlock_code, trim_truncate, truncate,
+    effective_status, is_locked_with, normalise_unlock_code, trim_truncate, truncate,
     verify_unlock_code, Attempt, AttemptStatus, ClientAttempt, ClientStatus, ExamSnapshot,
-    TeacherAttempt, ATTEMPT_RESUME_GRACE_MS, MAX_VIOLATION_REASON_LENGTH, VIOLATION_DEDUPE_MS,
+    TeacherAttempt,
 };
+use crate::settings::SupervisionPolicy;
 
 pub const TIME_UP_REASON: &str = "Waktu ujian habis";
 pub const RELOAD_REASON: &str = "Memuat ulang halaman ujian";
@@ -233,6 +234,15 @@ pub fn start_attempt(
     existing: Option<&Attempt>,
     request: StartRequest<'_>,
 ) -> Result<StartResult, AttemptError> {
+    start_attempt_with_policy(existing, request, &SupervisionPolicy::default())
+}
+
+/// Policy-aware [`start_attempt`].
+pub fn start_attempt_with_policy(
+    existing: Option<&Attempt>,
+    request: StartRequest<'_>,
+    policy: &SupervisionPolicy,
+) -> Result<StartResult, AttemptError> {
     let mut events = Vec::new();
     let mut prior = None;
     let mut candidate = existing.filter(|attempt| attempt.status != AttemptStatus::Finished);
@@ -287,7 +297,8 @@ pub fn start_attempt(
                 .with_persisted(updated, vec![event]));
         }
 
-        let resumed = resume_attempt(Some(attempt), request.client_id, request.now)?;
+        let resumed =
+            resume_attempt_with_policy(Some(attempt), request.client_id, request.now, policy)?;
         return Ok(StartResult {
             attempt: resumed.attempt,
             resumed: true,
@@ -354,6 +365,16 @@ pub fn resume_attempt(
     client_id: &str,
     now: i64,
 ) -> Result<ResumeResult, AttemptError> {
+    resume_attempt_with_policy(current, client_id, now, &SupervisionPolicy::default())
+}
+
+/// Policy-aware [`resume_attempt`].
+pub fn resume_attempt_with_policy(
+    current: Option<&Attempt>,
+    client_id: &str,
+    now: i64,
+    policy: &SupervisionPolicy,
+) -> Result<ResumeResult, AttemptError> {
     let attempt = current.ok_or_else(AttemptError::not_found)?;
     if attempt.client_id != client_id {
         return Err(AttemptError::wrong_device());
@@ -385,7 +406,7 @@ pub fn resume_attempt(
     let after_extension = attempt.resume_after_extension;
     let counts_reload = !after_extension
         && attempt.status == AttemptStatus::Active
-        && now.saturating_sub(last_resume) > ATTEMPT_RESUME_GRACE_MS;
+        && now.saturating_sub(last_resume) > i64::from(policy.attempt_resume_grace_ms);
 
     updated.resume_count = updated.resume_count.saturating_add(1);
     updated.last_resume_at = Some(now);
@@ -477,6 +498,17 @@ pub fn extend_attempt(
     reason: &str,
     now: i64,
 ) -> Result<ExtendResult, AttemptError> {
+    extend_attempt_with_policy(current, minutes, reason, now, &SupervisionPolicy::default())
+}
+
+/// Policy-aware [`extend_attempt`].
+pub fn extend_attempt_with_policy(
+    current: Option<&Attempt>,
+    minutes: i64,
+    reason: &str,
+    now: i64,
+    policy: &SupervisionPolicy,
+) -> Result<ExtendResult, AttemptError> {
     let attempt = current.ok_or_else(AttemptError::not_found)?;
     if attempt.status == AttemptStatus::Finished {
         return Err(AttemptError::new(409, "finished", EXTEND_FINISHED_MESSAGE));
@@ -489,7 +521,7 @@ pub fn extend_attempt(
         ));
     }
 
-    let clean_reason = trim_truncate(reason, MAX_VIOLATION_REASON_LENGTH);
+    let clean_reason = trim_truncate(reason, policy.max_violation_reason_length as usize);
     if clean_reason.chars().count() < MIN_EXTENSION_REASON_CHARS {
         return Err(AttemptError::new(
             400,
@@ -558,7 +590,24 @@ pub fn record_violation(
     reason: &str,
     now: i64,
 ) -> Result<ViolationResult, AttemptError> {
-    let clean_reason = trim_truncate(reason, MAX_VIOLATION_REASON_LENGTH);
+    record_violation_with_policy(
+        current,
+        client_id,
+        reason,
+        now,
+        &SupervisionPolicy::default(),
+    )
+}
+
+/// Policy-aware [`record_violation`].
+pub fn record_violation_with_policy(
+    current: Option<&Attempt>,
+    client_id: &str,
+    reason: &str,
+    now: i64,
+    policy: &SupervisionPolicy,
+) -> Result<ViolationResult, AttemptError> {
+    let clean_reason = trim_truncate(reason, policy.max_violation_reason_length as usize);
     if clean_reason.is_empty() {
         return Err(AttemptError::new(
             400,
@@ -577,14 +626,14 @@ pub fn record_violation(
 
     let last_at = attempt.last_violation_at.unwrap_or(0);
     let deduped = attempt.last_violation_reason.as_deref() == Some(clean_reason.as_str())
-        && now.saturating_sub(last_at) < VIOLATION_DEDUPE_MS;
+        && now.saturating_sub(last_at) < i64::from(policy.violation_dedupe_ms);
 
     if deduped {
         return Ok(ViolationResult {
             attempt: attempt.clone(),
             violations: attempt.violations,
             strikes: attempt.strikes,
-            should_lock: is_locked(attempt),
+            should_lock: is_locked_with(attempt, policy),
             decision: ViolationDecision::Deduped,
             events: Vec::new(),
         });
@@ -602,7 +651,7 @@ pub fn record_violation(
     Ok(ViolationResult {
         violations: updated.violations,
         strikes: updated.strikes,
-        should_lock: is_locked(&updated),
+        should_lock: is_locked_with(&updated, policy),
         attempt: updated,
         decision: ViolationDecision::Incremented,
         events: vec![event],
@@ -741,6 +790,23 @@ pub fn end_attempt(
     reason: Option<&str>,
     now: i64,
 ) -> Result<EndResult, AttemptError> {
+    end_attempt_with_policy(
+        current,
+        client_id,
+        reason,
+        now,
+        &SupervisionPolicy::default(),
+    )
+}
+
+/// Policy-aware [`end_attempt`].
+pub fn end_attempt_with_policy(
+    current: Option<&Attempt>,
+    client_id: Option<&str>,
+    reason: Option<&str>,
+    now: i64,
+    policy: &SupervisionPolicy,
+) -> Result<EndResult, AttemptError> {
     let attempt = current.ok_or_else(AttemptError::not_found)?;
     if let Some(client_id) = client_id {
         if attempt.client_id != client_id {
@@ -756,7 +822,7 @@ pub fn end_attempt(
 
     let clean_reason = truncate(
         reason.unwrap_or(DEFAULT_END_REASON),
-        MAX_VIOLATION_REASON_LENGTH,
+        policy.max_violation_reason_length as usize,
     );
     let mut updated = attempt.clone();
     updated.status = AttemptStatus::Finished;

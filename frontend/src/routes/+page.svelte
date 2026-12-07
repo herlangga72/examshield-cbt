@@ -25,6 +25,9 @@
 
 	let { data } = $props();
 
+	// svelte-ignore state_referenced_locally
+	let policy = $state(data.policy ?? EXAM_POLICY);
+
 	/** @typedef {{ id:string, subject:string, date:string, startTime:string, endTime:string, duration:number, hasForm?:boolean }} PublicExam */
 	/** @typedef {{ id:string, examId:string, studentName:string, nisn:string, examRoom?:string, remainingSeconds:number, violations:number, strikes:number, unlockCount?:number }} ClientAttempt */
 
@@ -247,8 +250,8 @@
 		startTimer();
 
 		// A page reload must not clear a lockdown that the server already earned.
-		if (strikes >= EXAM_POLICY.strikesBeforeLockdown) {
-			lockdownReason = `Batas pelanggaran tercapai (${strikes}/${EXAM_POLICY.strikesBeforeLockdown}). Minta guru membuka kunci.`;
+		if (strikes >= policy.strikesBeforeLockdown) {
+			lockdownReason = `Batas pelanggaran tercapai (${strikes}/${policy.strikesBeforeLockdown}). Minta guru membuka kunci.`;
 			setPhase(SESSION_PHASE.LOCKED);
 			proctor?.suspend();
 		}
@@ -723,7 +726,8 @@
 			onLockdown,
 			onResume,
 			onFullscreenLost: retryFullscreenSoon,
-			onPageLeave: sendExitBeacon
+			onPageLeave: sendExitBeacon,
+			config: policy
 		});
 		proctor.start();
 		document.addEventListener('visibilitychange', onVisibilityChange);

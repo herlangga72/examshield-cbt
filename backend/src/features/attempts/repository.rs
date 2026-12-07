@@ -41,7 +41,8 @@ use super::lifecycle::{
     self, AttemptError, AttemptEvent, EndResult, ExtendResult, HeartbeatResult, ResumeResult,
     StartResult, UnlockResult, ViolationResult,
 };
-use super::model::{trim_truncate, Attempt, AttemptStatus, MAX_VIOLATION_REASON_LENGTH};
+use super::model::{trim_truncate, Attempt, AttemptStatus};
+use crate::settings::{PolicyCache, SupervisionPolicy};
 use crate::storage::{Row, SqlValue, StorageError, Store, Transaction, TransactionMode};
 
 const MILLIS_PER_SECOND: i64 = 1_000;
@@ -124,11 +125,21 @@ impl std::error::Error for AttemptRepositoryError {}
 #[derive(Clone)]
 pub struct AttemptRepository {
     store: Store,
+    policy: PolicyCache,
 }
 
 impl AttemptRepository {
     pub fn new(store: Store) -> Self {
-        Self { store }
+        Self {
+            store,
+            policy: PolicyCache::new(),
+        }
+    }
+
+    /// Shares the process policy cache with this repository.
+    pub fn with_policy(mut self, policy: PolicyCache) -> Self {
+        self.policy = policy;
+        self
     }
 
     /// Access to the underlying store for coordinator wiring and diagnostics.
@@ -179,6 +190,7 @@ impl AttemptRepository {
         &self,
         request: lifecycle::StartRequest<'_>,
     ) -> Result<StartResult, AttemptRepositoryError> {
+        let policy = self.policy.get(&self.store).await;
         for _ in 0..MAX_TRANSITION_RETRIES {
             let transaction = self.store.begin(TransactionMode::Immediate).await?;
 
@@ -191,7 +203,8 @@ impl AttemptRepository {
                 }
             };
 
-            let outcome = lifecycle::start_attempt(existing.as_ref(), request.clone());
+            let outcome =
+                lifecycle::start_attempt_with_policy(existing.as_ref(), request.clone(), &policy);
             match outcome {
                 Ok(result) => {
                     if let Some(prior) = result.prior.as_ref() {
@@ -301,8 +314,8 @@ impl AttemptRepository {
         client_id: &str,
         now: i64,
     ) -> Result<ResumeResult, AttemptRepositoryError> {
-        self.run_transition(id, |current| {
-            lifecycle::resume_attempt(current, client_id, now)
+        self.run_transition(id, |current, policy| {
+            lifecycle::resume_attempt_with_policy(current, client_id, now, policy)
                 .map(|result| (result.clone(), result.attempt, result.events))
         })
         .await
@@ -315,7 +328,7 @@ impl AttemptRepository {
         client_id: &str,
         now: i64,
     ) -> Result<HeartbeatResult, AttemptRepositoryError> {
-        self.run_transition(id, |current| {
+        self.run_transition(id, |current, _policy| {
             lifecycle::heartbeat_attempt(current, client_id, now)
                 .map(|result| (result.clone(), result.attempt, result.events))
         })
@@ -335,11 +348,11 @@ impl AttemptRepository {
         reason: &str,
         now: i64,
     ) -> Result<ViolationResult, AttemptRepositoryError> {
-        self.run_transition(id, |current| {
+        self.run_transition(id, |current, policy| {
             // Validation order matches the legacy handler: an invalid reason
             // is rejected before device ownership or the deadline race can
             // mutate the row.
-            let clean_reason = trim_truncate(reason, MAX_VIOLATION_REASON_LENGTH);
+            let clean_reason = trim_truncate(reason, policy.max_violation_reason_length as usize);
             if clean_reason.is_empty() {
                 return Err(AttemptError::new(
                     400,
@@ -362,7 +375,7 @@ impl AttemptRepository {
                     );
                 }
             }
-            lifecycle::record_violation(current, client_id, reason, now)
+            lifecycle::record_violation_with_policy(current, client_id, reason, now, policy)
                 .map(|result| (result.clone(), result.attempt, result.events))
         })
         .await
@@ -376,8 +389,8 @@ impl AttemptRepository {
         reason: &str,
         now: i64,
     ) -> Result<ExtendResult, AttemptRepositoryError> {
-        self.run_transition(id, |current| {
-            lifecycle::extend_attempt(current, minutes, reason, now)
+        self.run_transition(id, |current, policy| {
+            lifecycle::extend_attempt_with_policy(current, minutes, reason, now, policy)
                 .map(|result| (result.clone(), result.attempt, result.events))
         })
         .await
@@ -392,7 +405,7 @@ impl AttemptRepository {
         new_code: &str,
         now: i64,
     ) -> Result<UnlockResult, AttemptRepositoryError> {
-        self.run_transition(id, |current| {
+        self.run_transition(id, |current, _policy| {
             lifecycle::unlock_attempt(current, client_id, code, new_code, now)
                 .map(|result| (result.clone(), result.attempt, result.events))
         })
@@ -406,7 +419,7 @@ impl AttemptRepository {
         new_code: &str,
         now: i64,
     ) -> Result<UnlockResult, AttemptRepositoryError> {
-        self.run_transition(id, |current| {
+        self.run_transition(id, |current, _policy| {
             lifecycle::teacher_unlock_attempt(current, new_code, now)
                 .map(|result| (result.clone(), result.attempt, result.events))
         })
@@ -420,7 +433,7 @@ impl AttemptRepository {
         new_code: &str,
         now: i64,
     ) -> Result<UnlockResult, AttemptRepositoryError> {
-        self.run_transition(id, |current| {
+        self.run_transition(id, |current, _policy| {
             lifecycle::refresh_unlock_code(current, new_code, now)
                 .map(|result| (result.clone(), result.attempt, result.events))
         })
@@ -436,8 +449,8 @@ impl AttemptRepository {
         reason: Option<&str>,
         now: i64,
     ) -> Result<EndResult, AttemptRepositoryError> {
-        self.run_transition(id, |current| {
-            lifecycle::end_attempt(current, client_id, reason, now)
+        self.run_transition(id, |current, policy| {
+            lifecycle::end_attempt_with_policy(current, client_id, reason, now, policy)
                 .map(|result| (result.clone(), result.attempt, result.events))
         })
         .await
@@ -445,9 +458,15 @@ impl AttemptRepository {
 
     /// Teacher force-end convenience wrapper.
     pub async fn force_end(&self, id: &str, now: i64) -> Result<EndResult, AttemptRepositoryError> {
-        self.run_transition(id, |current| {
-            lifecycle::force_end_attempt(current, now)
-                .map(|result| (result.clone(), result.attempt, result.events))
+        self.run_transition(id, |current, policy| {
+            lifecycle::end_attempt_with_policy(
+                current,
+                None,
+                Some(lifecycle::FORCE_END_REASON),
+                now,
+                policy,
+            )
+            .map(|result| (result.clone(), result.attempt, result.events))
         })
         .await
     }
@@ -497,8 +516,12 @@ impl AttemptRepository {
         mut operation: F,
     ) -> Result<T, AttemptRepositoryError>
     where
-        F: FnMut(Option<&Attempt>) -> Result<(T, Attempt, Vec<AttemptEvent>), AttemptError>,
+        F: FnMut(
+            Option<&Attempt>,
+            &SupervisionPolicy,
+        ) -> Result<(T, Attempt, Vec<AttemptEvent>), AttemptError>,
     {
+        let policy = self.policy.get(&self.store).await;
         for _ in 0..MAX_TRANSITION_RETRIES {
             let transaction = self.store.begin(TransactionMode::Immediate).await?;
 
@@ -510,7 +533,7 @@ impl AttemptRepository {
                 }
             };
 
-            match operation(current.as_ref()) {
+            match operation(current.as_ref(), &policy) {
                 Ok((value, next, events)) => {
                     let expected = match current.as_ref() {
                         Some(expected) => expected,

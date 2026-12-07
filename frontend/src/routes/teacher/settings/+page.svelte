@@ -10,6 +10,11 @@
 	let error = $state('');
 	let notice = $state('');
 
+	// svelte-ignore state_referenced_locally
+	let policy = $state({ ...data.policy });
+	let savingPolicy = $state(false);
+	let isSuperadmin = $derived(data.user?.role === 'superadmin');
+
 	/** @param {SubmitEvent} event */
 	async function save(event) {
 		event.preventDefault();
@@ -29,6 +34,26 @@
 			error = err instanceof Error ? err.message : 'Gagal menyimpan pengaturan.';
 		} finally {
 			saving = false;
+		}
+	}
+
+	async function savePolicy() {
+		savingPolicy = true;
+		error = '';
+		notice = '';
+
+		try {
+			await api('/api/admin/policy', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ policy })
+			});
+			notice = 'Kebijakan pengawasan berhasil disimpan.';
+			await invalidateAll();
+		} catch (err) {
+			error = err instanceof Error ? err.message : 'Gagal menyimpan kebijakan pengawasan.';
+		} finally {
+			savingPolicy = false;
 		}
 	}
 </script>
@@ -91,28 +116,118 @@
 			<i class="fas fa-shield-halved text-emerald-600"></i> Kebijakan Pengawasan
 		</h2>
 		<p class="text-xs text-slate-500 mb-3">
-			Nilai ini dipakai bersama oleh aplikasi siswa dan server. Ubah melalui
-			<code class="font-mono text-[11px] bg-slate-100 px-1 rounded">src/lib/features/exams/exam-policy.js</code>.
+			Nilai ini dipakai bersama oleh aplikasi siswa dan server.
+			{#if isSuperadmin}
+				Hanya superadmin yang dapat mengubahnya.
+			{:else}
+				Hubungi superadmin untuk mengubah kebijakan ini.
+			{/if}
 		</p>
 
-		<dl class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm">
+		<div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
 			<div class="bg-slate-50 rounded-lg p-3">
-				<dt class="text-xs text-slate-500">Strike sebelum terkunci</dt>
-				<dd class="font-bold text-slate-800">{data.policy.strikesBeforeLockdown}x</dd>
+				<label for="strikesBeforeLockdown" class="block text-xs text-slate-500 mb-1">
+					Strike sebelum terkunci (1-10)
+				</label>
+				<input
+					id="strikesBeforeLockdown"
+					type="number"
+					min="1"
+					max="10"
+					step="1"
+					disabled={!isSuperadmin}
+					bind:value={policy.strikesBeforeLockdown}
+					class="w-full px-2 py-1.5 rounded-lg border border-slate-300 font-bold text-slate-800 disabled:bg-slate-100 disabled:text-slate-600"
+				/>
 			</div>
 			<div class="bg-slate-50 rounded-lg p-3">
-				<dt class="text-xs text-slate-500">Keluar singkat diabaikan</dt>
-				<dd class="font-bold text-slate-800">{data.policy.awayIgnoreMs / 1000} detik</dd>
+				<label for="awayIgnoreMs" class="block text-xs text-slate-500 mb-1">
+					Keluar singkat diabaikan (ms)
+				</label>
+				<input
+					id="awayIgnoreMs"
+					type="number"
+					min="0"
+					max="60000"
+					step="100"
+					disabled={!isSuperadmin}
+					bind:value={policy.awayIgnoreMs}
+					class="w-full px-2 py-1.5 rounded-lg border border-slate-300 font-bold text-slate-800 disabled:bg-slate-100 disabled:text-slate-600"
+				/>
 			</div>
 			<div class="bg-slate-50 rounded-lg p-3">
-				<dt class="text-xs text-slate-500">Keluar lama langsung terkunci</dt>
-				<dd class="font-bold text-slate-800">{data.policy.awayLockMs / 1000} detik</dd>
+				<label for="awayLockMs" class="block text-xs text-slate-500 mb-1">
+					Keluar lama langsung terkunci (ms)
+				</label>
+				<input
+					id="awayLockMs"
+					type="number"
+					min="0"
+					max="300000"
+					step="100"
+					disabled={!isSuperadmin}
+					bind:value={policy.awayLockMs}
+					class="w-full px-2 py-1.5 rounded-lg border border-slate-300 font-bold text-slate-800 disabled:bg-slate-100 disabled:text-slate-600"
+				/>
 			</div>
 			<div class="bg-slate-50 rounded-lg p-3">
-				<dt class="text-xs text-slate-500">Duplikat pelanggaran diabaikan</dt>
-				<dd class="font-bold text-slate-800">{data.policy.violationDedupeMs / 1000} detik</dd>
+				<label for="violationDedupeMs" class="block text-xs text-slate-500 mb-1">
+					Duplikat pelanggaran diabaikan (ms)
+				</label>
+				<input
+					id="violationDedupeMs"
+					type="number"
+					min="0"
+					max="60000"
+					step="100"
+					disabled={!isSuperadmin}
+					bind:value={policy.violationDedupeMs}
+					class="w-full px-2 py-1.5 rounded-lg border border-slate-300 font-bold text-slate-800 disabled:bg-slate-100 disabled:text-slate-600"
+				/>
 			</div>
-		</dl>
+			<div class="bg-slate-50 rounded-lg p-3">
+				<label for="attemptResumeGraceMs" class="block text-xs text-slate-500 mb-1">
+					Batas muat ulang tanpa dihitung (ms)
+				</label>
+				<input
+					id="attemptResumeGraceMs"
+					type="number"
+					min="0"
+					max="10000"
+					step="100"
+					disabled={!isSuperadmin}
+					bind:value={policy.attemptResumeGraceMs}
+					class="w-full px-2 py-1.5 rounded-lg border border-slate-300 font-bold text-slate-800 disabled:bg-slate-100 disabled:text-slate-600"
+				/>
+			</div>
+			<div class="bg-slate-50 rounded-lg p-3">
+				<label for="maxViolationReasonLength" class="block text-xs text-slate-500 mb-1">
+					Panjang alasan pelanggaran (50-200 karakter)
+				</label>
+				<input
+					id="maxViolationReasonLength"
+					type="number"
+					min="50"
+					max="200"
+					step="1"
+					disabled={!isSuperadmin}
+					bind:value={policy.maxViolationReasonLength}
+					class="w-full px-2 py-1.5 rounded-lg border border-slate-300 font-bold text-slate-800 disabled:bg-slate-100 disabled:text-slate-600"
+				/>
+			</div>
+		</div>
+
+		{#if isSuperadmin}
+			<button
+				type="button"
+				onclick={savePolicy}
+				disabled={savingPolicy}
+				class="mt-3 min-h-11 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold disabled:opacity-60"
+			>
+				<i class="fas fa-save me-1"></i>
+				{savingPolicy ? 'Menyimpan...' : 'Simpan Kebijakan'}
+			</button>
+		{/if}
 	</section>
 
 	<section class="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-sm">

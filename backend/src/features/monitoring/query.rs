@@ -45,9 +45,10 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
 
-use crate::attempts::model::{AttemptStatus, STRIKES_BEFORE_LOCKDOWN};
+use crate::attempts::model::AttemptStatus;
 use crate::monitoring::cursor::{clamp_page_size, CursorError, Listing};
 use crate::monitoring::repository::{MonitoringAttempt, MonitoringError, PageCompletion, PageMode};
+use crate::settings::PolicyCache;
 use crate::storage::{Row, SqlValue, Store};
 
 /// Migration version that creates the revision column and triggers.
@@ -152,11 +153,21 @@ pub struct RevisionPage {
 #[derive(Clone)]
 pub struct RevisionRepository {
     store: Store,
+    policy: PolicyCache,
 }
 
 impl RevisionRepository {
     pub fn new(store: Store) -> Self {
-        Self { store }
+        Self {
+            store,
+            policy: PolicyCache::new(),
+        }
+    }
+
+    /// Shares the process policy cache with this repository.
+    pub fn with_policy(mut self, policy: PolicyCache) -> Self {
+        self.policy = policy;
+        self
     }
 
     pub fn store(&self) -> &Store {
@@ -168,6 +179,7 @@ impl RevisionRepository {
         &self,
         request: RevisionRequest,
     ) -> Result<RevisionPage, MonitoringError> {
+        let policy = self.policy.get(&self.store).await;
         let (cursor, page_size) = match request.cursor.as_deref() {
             Some(token) => {
                 let cursor = RevisionCursor::decode(token)?;
@@ -217,7 +229,11 @@ impl RevisionRepository {
 
         let mut attempts = Vec::with_capacity(visible_rows.len());
         for row in &visible_rows {
-            attempts.push(parse_attempt(row, request.now_ms)?);
+            attempts.push(parse_attempt(
+                row,
+                request.now_ms,
+                policy.strikes_before_lockdown,
+            )?);
         }
 
         // The legacy filter is applied after the effective-status projection.
@@ -478,7 +494,11 @@ fn row_id(row: &Row) -> Result<String, MonitoringError> {
 
 /// Parses the closed teacher projection. Kept identical to the committed
 /// repository projection so both feeds return the same response shape.
-fn parse_attempt(row: &Row, now_ms: i64) -> Result<MonitoringAttempt, MonitoringError> {
+fn parse_attempt(
+    row: &Row,
+    now_ms: i64,
+    strikes_before_lockdown: u32,
+) -> Result<MonitoringAttempt, MonitoringError> {
     let status = match row.text("status").ok_or(MonitoringError::Corrupt)? {
         "active" => AttemptStatus::Active,
         "expired" => AttemptStatus::Expired,
@@ -532,7 +552,7 @@ fn parse_attempt(row: &Row, now_ms: i64) -> Result<MonitoringAttempt, Monitoring
         extended_ms: row.integer("extended_ms").ok_or(MonitoringError::Corrupt)?,
         last_extended_at: optional_text(row, "last_extended_at"),
         last_extension_reason: optional_text(row, "last_extension_reason"),
-        locked: strikes >= STRIKES_BEFORE_LOCKDOWN,
+        locked: strikes >= strikes_before_lockdown,
         unlock_code: optional_text(row, "unlock_code"),
         last_violation_at: optional_text(row, "last_violation_at"),
         last_violation_reason: optional_text(row, "last_violation_reason"),

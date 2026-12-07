@@ -89,7 +89,7 @@ fn registered_migrations_match_committed_files() {
 
     assert_eq!(
         migrations.len(),
-        5,
+        6,
         "all committed migrations are registered"
     );
     assert_eq!(migrations[0].version, "0001_initial");
@@ -97,6 +97,7 @@ fn registered_migrations_match_committed_files() {
     assert_eq!(migrations[2].version, "0003_monitoring_revision");
     assert_eq!(migrations[3].version, "0004_nullable_legacy_logs");
     assert_eq!(migrations[4].version, "0005_exam_room");
+    assert_eq!(migrations[5].version, "0006_supervision_policy");
     assert_eq!(
         migrations[1].version, RATE_LIMIT_SCHEMA_VERSION,
         "the registry key must match the rate-limit module"
@@ -219,6 +220,7 @@ async fn upgrade_from_0001_applies_pending_migrations() {
             "0003_monitoring_revision".to_owned(),
             "0004_nullable_legacy_logs".to_owned(),
             "0005_exam_room".to_owned(),
+            "0006_supervision_policy".to_owned(),
         ],
         "only the pending migrations are applied, in order"
     );
@@ -270,6 +272,7 @@ async fn upgrade_from_0002_applies_only_0003() {
             "0003_monitoring_revision".to_owned(),
             "0004_nullable_legacy_logs".to_owned(),
             "0005_exam_room".to_owned(),
+            "0006_supervision_policy".to_owned(),
         ]
     );
     assert_eq!(upgraded.already_applied, 2);
@@ -317,6 +320,7 @@ async fn upgrade_from_0003_applies_only_0004_and_preserves_every_audit_field() {
         vec![
             "0004_nullable_legacy_logs".to_owned(),
             "0005_exam_room".to_owned(),
+            "0006_supervision_policy".to_owned(),
         ]
     );
     assert_eq!(upgraded.already_applied, 3);
@@ -664,6 +668,47 @@ async fn checksum_mismatch_is_rejected_without_schema_changes() {
 }
 
 #[tokio::test]
+async fn supervision_policy_columns_default_to_the_former_constants() {
+    let dir = TempDir::new().expect("temp dir");
+    let store = open_store(&dir).await;
+    run_migrations(&store, embedded_migrations())
+        .await
+        .expect("apply every migration");
+
+    for column in [
+        "strikes_before_lockdown",
+        "away_ignore_ms",
+        "away_lock_ms",
+        "max_violation_reason_length",
+        "attempt_resume_grace_ms",
+        "violation_dedupe_ms",
+    ] {
+        assert!(column_exists(&store, "settings", column).await, "{column}");
+    }
+
+    store
+        .execute("INSERT INTO settings (id) VALUES ('portal')", &[])
+        .await
+        .expect("seed settings row");
+    let row = store
+        .query_one(
+            "SELECT strikes_before_lockdown, away_ignore_ms, away_lock_ms, \
+                    max_violation_reason_length, attempt_resume_grace_ms, violation_dedupe_ms \
+             FROM settings WHERE id = 'portal'",
+            &[],
+        )
+        .await
+        .expect("read defaults")
+        .expect("settings row");
+    assert_eq!(row.integer("strikes_before_lockdown"), Some(3));
+    assert_eq!(row.integer("away_ignore_ms"), Some(1_200));
+    assert_eq!(row.integer("away_lock_ms"), Some(6_000));
+    assert_eq!(row.integer("max_violation_reason_length"), Some(200));
+    assert_eq!(row.integer("attempt_resume_grace_ms"), Some(1_500));
+    assert_eq!(row.integer("violation_dedupe_ms"), Some(3_000));
+}
+
+#[tokio::test]
 async fn modified_0002_content_with_same_version_is_rejected() {
     let dir = TempDir::new().expect("temp dir");
     let store = open_store(&dir).await;
@@ -681,6 +726,7 @@ async fn modified_0002_content_with_same_version_is_rejected() {
         migrations[2],
         migrations[3],
         migrations[4],
+        migrations[5],
     ];
     let error = run_migrations(&store, &edited)
         .await
@@ -710,6 +756,7 @@ async fn modified_0003_content_with_same_version_is_rejected() {
         },
         migrations[3],
         migrations[4],
+        migrations[5],
     ];
     let error = run_migrations(&store, &edited)
         .await

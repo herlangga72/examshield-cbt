@@ -39,8 +39,9 @@ pub struct Migration<'a> {
 /// Adding a migration means committing the SQL file and appending it here so
 /// the exact reviewed text is compiled into the migration command. This set
 /// adds the rate-limit buckets (`0002`) and the monotonic monitoring revision
-/// column and triggers (`0003`), and makes legacy audit identifiers nullable
-/// (`0004`) without rewriting any audit row.
+/// column and triggers (`0003`), makes legacy audit identifiers nullable
+/// (`0004`) without rewriting any audit row, adds exam rooms (`0005`), and
+/// stores the editable supervision policy (`0006`).
 pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration {
         version: "0001_initial",
@@ -61,6 +62,10 @@ pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration {
         version: "0005_exam_room",
         sql: include_str!("../../migrations/0005_exam_room.sql"),
+    },
+    Migration {
+        version: "0006_supervision_policy",
+        sql: include_str!("../../migrations/0006_supervision_policy.sql"),
     },
 ];
 
@@ -699,12 +704,13 @@ mod tests {
     #[test]
     fn committed_migrations_are_present_and_checksummed() {
         let migrations = embedded_migrations();
-        assert_eq!(migrations.len(), 5);
+        assert_eq!(migrations.len(), 6);
         assert_eq!(migrations[0].version, "0001_initial");
         assert_eq!(migrations[1].version, "0002_rate_limits");
         assert_eq!(migrations[2].version, "0003_monitoring_revision");
         assert_eq!(migrations[3].version, "0004_nullable_legacy_logs");
         assert_eq!(migrations[4].version, "0005_exam_room");
+        assert_eq!(migrations[5].version, "0006_supervision_policy");
         for migration in migrations {
             assert_eq!(checksum_hex(migration.sql).len(), 64);
         }

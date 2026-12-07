@@ -71,6 +71,7 @@ use crate::attempts::model::{
 };
 use crate::attempts::repository::{AttemptRepository, AttemptRepositoryError};
 use crate::exams::repository::{resolve_form_url, ExamRepository, PublicExam};
+use crate::settings::PolicyCache;
 use crate::{
     storage::Store,
     webhook::{dispatch_events, EventWebhookDispatcher},
@@ -209,6 +210,12 @@ impl StudentState {
 
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// Shares the process policy cache with the attempt repository.
+    pub fn with_policy(mut self, policy: PolicyCache) -> Self {
+        self.attempts = self.attempts.clone().with_policy(policy);
         self
     }
 

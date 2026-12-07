@@ -40,9 +40,10 @@
 
 use serde::Serialize;
 
-use crate::attempts::model::{AttemptStatus, STRIKES_BEFORE_LOCKDOWN};
+use crate::attempts::model::AttemptStatus;
 use crate::monitoring::cursor::{clamp_page_size, CursorError, CursorKey, Listing, SnapshotCursor};
 use crate::monitoring::time::{format_utc_iso, jakarta_day, normalise_since, parse_utc_iso};
+use crate::settings::PolicyCache;
 use crate::storage::{Row, SqlValue, StorageError, Store};
 
 const MILLIS_PER_HOUR: i64 = 60 * 60 * 1_000;
@@ -310,11 +311,21 @@ pub struct MonitoringLog {
 #[derive(Clone)]
 pub struct MonitoringRepository {
     store: Store,
+    policy: PolicyCache,
 }
 
 impl MonitoringRepository {
     pub fn new(store: Store) -> Self {
-        Self { store }
+        Self {
+            store,
+            policy: PolicyCache::new(),
+        }
+    }
+
+    /// Shares the process policy cache with this repository.
+    pub fn with_policy(mut self, policy: PolicyCache) -> Self {
+        self.policy = policy;
+        self
     }
 
     pub fn store(&self) -> &Store {
@@ -327,6 +338,7 @@ impl MonitoringRepository {
         &self,
         request: TeacherAttemptsRequest,
     ) -> Result<AttemptsPage, MonitoringError> {
+        let policy = self.policy.get(&self.store).await;
         let (cursor, page_size) = match request.cursor.as_deref() {
             Some(token) => {
                 let cursor = SnapshotCursor::decode(token)?;
@@ -399,7 +411,11 @@ impl MonitoringRepository {
 
         let mut attempts = Vec::with_capacity(visible_rows.len());
         for row in &visible_rows {
-            attempts.push(parse_attempt(row, request.now_ms)?);
+            attempts.push(parse_attempt(
+                row,
+                request.now_ms,
+                policy.strikes_before_lockdown,
+            )?);
         }
 
         if let Some(status) = cursor.status.as_deref() {
@@ -575,6 +591,7 @@ impl MonitoringRepository {
         limit: usize,
         exam_room: Option<&str>,
     ) -> Result<Vec<MonitoringAttempt>, MonitoringError> {
+        let policy = self.policy.get(&self.store).await;
         let limit = limit.clamp(1, 500) as i64;
         let rows = match exam_room {
             Some(room) => {
@@ -609,7 +626,9 @@ impl MonitoringRepository {
                     .await?
             }
         };
-        rows.iter().map(|row| parse_attempt(row, now_ms)).collect()
+        rows.iter()
+            .map(|row| parse_attempt(row, now_ms, policy.strikes_before_lockdown))
+            .collect()
     }
 
     /// Effective active attempts that need attention, ordered by risk.
@@ -632,6 +651,7 @@ impl MonitoringRepository {
         limit: usize,
         exam_room: Option<&str>,
     ) -> Result<Vec<MonitoringAttempt>, MonitoringError> {
+        let policy = self.policy.get(&self.store).await;
         let limit = limit.clamp(1, 500) as i64;
         let attention_deadline = now_ms.saturating_add(ATTENTION_REMAINING_MS);
         let rows = match exam_room {
@@ -678,7 +698,9 @@ impl MonitoringRepository {
                     .await?
             }
         };
-        rows.iter().map(|row| parse_attempt(row, now_ms)).collect()
+        rows.iter()
+            .map(|row| parse_attempt(row, now_ms, policy.strikes_before_lockdown))
+            .collect()
     }
 
     /// Open monitoring list: active attempts plus expired attempts ended in the
@@ -698,6 +720,7 @@ impl MonitoringRepository {
         limit: usize,
         exam_room: Option<&str>,
     ) -> Result<Vec<MonitoringAttempt>, MonitoringError> {
+        let policy = self.policy.get(&self.store).await;
         let limit = limit.clamp(1, 500) as i64;
         let cutoff_ms = now_ms.saturating_sub(OPEN_WINDOW_MS);
         let cutoff_iso = format_utc_iso(cutoff_ms);
@@ -745,7 +768,9 @@ impl MonitoringRepository {
                     .await?
             }
         };
-        rows.iter().map(|row| parse_attempt(row, now_ms)).collect()
+        rows.iter()
+            .map(|row| parse_attempt(row, now_ms, policy.strikes_before_lockdown))
+            .collect()
     }
 
     /// Newest audit rows in the legacy log shape.
@@ -973,7 +998,11 @@ fn row_id(row: &Row) -> Result<String, MonitoringError> {
     Ok(row.text("id").ok_or(MonitoringError::Corrupt)?.to_owned())
 }
 
-fn parse_attempt(row: &Row, now_ms: i64) -> Result<MonitoringAttempt, MonitoringError> {
+fn parse_attempt(
+    row: &Row,
+    now_ms: i64,
+    strikes_before_lockdown: u32,
+) -> Result<MonitoringAttempt, MonitoringError> {
     let status = match row.text("status").ok_or(MonitoringError::Corrupt)? {
         "active" => AttemptStatus::Active,
         "expired" => AttemptStatus::Expired,
@@ -1029,7 +1058,7 @@ fn parse_attempt(row: &Row, now_ms: i64) -> Result<MonitoringAttempt, Monitoring
         extended_ms: row.integer("extended_ms").ok_or(MonitoringError::Corrupt)?,
         last_extended_at: optional_text(row, "last_extended_at"),
         last_extension_reason: optional_text(row, "last_extension_reason"),
-        locked: strikes >= STRIKES_BEFORE_LOCKDOWN,
+        locked: strikes >= strikes_before_lockdown,
         unlock_code: optional_text(row, "unlock_code"),
         last_violation_at: optional_text(row, "last_violation_at"),
         last_violation_reason: optional_text(row, "last_violation_reason"),

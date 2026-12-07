@@ -56,39 +56,11 @@ use crate::{
     },
     exams::repository::{ExamRepository, TeacherExam},
     monitoring::time::jakarta_day,
-    settings::{repository::SettingsRepository, AdminSettings},
+    settings::{repository::SettingsRepository, AdminSettings, SupervisionPolicy},
     storage::Store,
 };
 
 const INTERNAL_MESSAGE: &str = "Terjadi kesalahan pada server.";
-
-/// Client policy constants shared with `src/lib/exam-policy.js`.
-///
-/// The page load and the proctoring client must agree on these values so a
-/// reload cannot reset strike escalation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ExamPolicy {
-    strikes_before_lockdown: u32,
-    away_ignore_ms: u32,
-    away_lock_ms: u32,
-    max_violation_reason_length: u32,
-    attempt_resume_grace_ms: u32,
-    violation_dedupe_ms: u32,
-}
-
-impl Default for ExamPolicy {
-    fn default() -> Self {
-        Self {
-            strikes_before_lockdown: 3,
-            away_ignore_ms: 1_200,
-            away_lock_ms: 6_000,
-            max_violation_reason_length: 200,
-            attempt_resume_grace_ms: 1_500,
-            violation_dedupe_ms: 3_000,
-        }
-    }
-}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -107,7 +79,7 @@ struct TeacherWebhookSettings {
 #[serde(rename_all = "camelCase")]
 struct TeacherSettingsPage {
     settings: TeacherWebhookSettings,
-    policy: ExamPolicy,
+    policy: SupervisionPolicy,
 }
 
 /// Database metadata rendered by the superadmin page.
@@ -283,7 +255,7 @@ where
             settings: TeacherWebhookSettings {
                 webhook_url: settings.webhook_url,
             },
-            policy: ExamPolicy::default(),
+            policy: settings.policy,
         })
         .into_response(),
         Err(_) => internal_failure(),
@@ -372,7 +344,7 @@ mod tests {
 
     #[test]
     fn policy_matches_the_client_constants() {
-        let policy = ExamPolicy::default();
+        let policy = SupervisionPolicy::default();
         let json = serde_json::to_value(policy).expect("serialize policy");
         assert_eq!(json["strikesBeforeLockdown"], 3);
         assert_eq!(json["awayIgnoreMs"], 1_200);

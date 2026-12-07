@@ -2,6 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { load } from '../src/routes/+page.js';
 
+const DEFAULT_POLICY = {
+	strikesBeforeLockdown: 3,
+	awayIgnoreMs: 1200,
+	awayLockMs: 6000,
+	maxViolationReasonLength: 200,
+	attemptResumeGraceMs: 1500,
+	violationDedupeMs: 3000
+};
+
 /**
  * Build a minimal load event whose provided fetch records the request and
  * returns the supplied response.
@@ -47,10 +56,11 @@ test('memuat daftar ujian dari GET /api/exams pada origin yang sama', async () =
 
 	const data = await load(event);
 
-	assert.equal(calls.length, 1);
+	assert.equal(calls.length, 2);
 	assert.equal(calls[0].url, '/api/exams');
 	assert.equal(calls[0].init?.method, 'GET');
-	assert.deepEqual(data, { exams });
+	assert.equal(calls[1].url, '/api/policy');
+	assert.deepEqual(data, { exams, policy: DEFAULT_POLICY });
 });
 
 test('hanya meneruskan field publik dan tidak membocorkan PIN, URL, atau flag guru', async () => {
@@ -107,7 +117,7 @@ test('respons gagal tidak diteruskan dan tidak membocorkan isi respons', async (
 
 		const data = await load(event);
 
-		assert.deepEqual(data, { exams: [] });
+		assert.deepEqual(data, { exams: [], policy: DEFAULT_POLICY });
 		assert.doesNotMatch(JSON.stringify(data), /super-secret|TURSO|SESSION_SECRET/);
 		assert.doesNotMatch(warnings.join(' '), /super-secret|TURSO|SESSION_SECRET/);
 	} finally {
@@ -123,7 +133,7 @@ test('kegagalan jaringan menghasilkan daftar kosong yang aman', async () => {
 
 		const data = await load(event);
 
-		assert.deepEqual(data, { exams: [] });
+		assert.deepEqual(data, { exams: [], policy: DEFAULT_POLICY });
 	} finally {
 		console.warn = originalWarn;
 	}
@@ -134,10 +144,10 @@ test('payload JSON rusak atau bukan array tidak membuat load gagal', async () =>
 	console.warn = () => {};
 	try {
 		const broken = await load(fakeEvent(new Response('<html>secret</html>', { status: 200 })).event);
-		assert.deepEqual(broken, { exams: [] });
+		assert.deepEqual(broken, { exams: [], policy: DEFAULT_POLICY });
 
 		const notArray = await load(fakeEvent(jsonResponse({ exams: 'nope' })).event);
-		assert.deepEqual(notArray, { exams: [] });
+		assert.deepEqual(notArray, { exams: [], policy: DEFAULT_POLICY });
 	} finally {
 		console.warn = originalWarn;
 	}

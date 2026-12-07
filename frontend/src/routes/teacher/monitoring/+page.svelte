@@ -1,7 +1,6 @@
 <script>
 	import { onMount } from 'svelte';
 	import { api } from '#lib/features/monitoring/teacher-api.js';
-	import { EXAM_POLICY } from '#lib/features/exams/exam-policy.js';
 	import { formatDuration } from '#lib/features/exams/exam-timer.js';
 	import { nextPollDelay, POLLING_POLICY } from '#lib/features/monitoring/polling.js';
 	import { pollRevisionFeed, REVISION_PAGE_LIMIT } from '#lib/features/monitoring/revision-feed.js';
@@ -87,7 +86,7 @@
 
 	/** @param {any} attempt */
 	function isLocked(attempt) {
-		return !isExpired(attempt) && Number(attempt.strikes) >= EXAM_POLICY.strikesBeforeLockdown;
+		return !isExpired(attempt) && Boolean(attempt.locked);
 	}
 
 	function pageHidden() {

@@ -13,13 +13,14 @@
 // UUID and unlock-code randomness, and UTC ISO timestamp serialization.
 
 use examshield_backend::attempts::{lifecycle, model};
+use examshield_backend::settings::SupervisionPolicy;
 
 use lifecycle::{
     client_attempt, end_attempt, extend_attempt, force_end_attempt, heartbeat_attempt,
-    record_violation, refresh_unlock_code, resume_attempt, start_attempt, teacher_attempt,
-    teacher_unlock_attempt, unlock_attempt, AttemptEventKind, StartRequest, ViolationDecision,
-    DEFAULT_END_REASON, FORCE_END_REASON, OTHER_DEVICE_REASON, RELOAD_REASON, TIME_UP_REASON,
-    UNLOCK_CODE_REFRESH_REASON,
+    record_violation, record_violation_with_policy, refresh_unlock_code, resume_attempt,
+    start_attempt, teacher_attempt, teacher_unlock_attempt, unlock_attempt, AttemptEventKind,
+    StartRequest, ViolationDecision, DEFAULT_END_REASON, FORCE_END_REASON, OTHER_DEVICE_REASON,
+    RELOAD_REASON, TIME_UP_REASON, UNLOCK_CODE_REFRESH_REASON,
 };
 use model::{
     effective_status, is_locked, normalise_unlock_code, remaining_seconds, rotate_unlock_code,
@@ -899,4 +900,50 @@ fn projections_expose_effective_status_remaining_time_and_lock_state() {
     let payload = serde_json::to_value(&teacher).expect("teacher serializes");
     assert_eq!(payload["remainingSeconds"], 5);
     assert_eq!(payload["locked"], true);
+}
+
+#[test]
+fn policy_threshold_and_dedupe_window_drive_violation_escalation() {
+    let attempt = sample(BASE);
+    let strict = SupervisionPolicy {
+        strikes_before_lockdown: 1,
+        violation_dedupe_ms: 10_000,
+        ..SupervisionPolicy::default()
+    };
+
+    let first = record_violation_with_policy(
+        Some(&attempt),
+        CLIENT,
+        "Berpindah aplikasi",
+        BASE + 1_000,
+        &strict,
+    )
+    .expect("first violation");
+    assert_eq!(first.decision, ViolationDecision::Incremented);
+    assert_eq!(first.strikes, 1);
+    assert!(first.should_lock, "a one-strike policy locks immediately");
+
+    // The custom window still deduplicates an identical reason.
+    let duplicate = record_violation_with_policy(
+        Some(&first.attempt),
+        CLIENT,
+        "Berpindah aplikasi",
+        BASE + 5_000,
+        &strict,
+    )
+    .expect("duplicate violation");
+    assert_eq!(duplicate.decision, ViolationDecision::Deduped);
+    assert_eq!(duplicate.strikes, 1);
+
+    // Outside the window the same reason increments again.
+    let later = record_violation_with_policy(
+        Some(&first.attempt),
+        CLIENT,
+        "Berpindah aplikasi",
+        BASE + 12_000,
+        &strict,
+    )
+    .expect("later violation");
+    assert_eq!(later.decision, ViolationDecision::Incremented);
+    assert_eq!(later.strikes, 2);
 }

@@ -21,7 +21,7 @@
 #![cfg(feature = "test-local")]
 #![allow(dead_code)]
 
-pub use examshield_backend::{attempts, storage};
+pub use examshield_backend::{attempts, settings, storage};
 
 #[path = "../src/features/monitoring/mod.rs"]
 mod monitoring;

@@ -93,6 +93,7 @@ use crate::{
         },
         time::{format_utc_iso, jakarta_day},
     },
+    settings::PolicyCache,
     storage::{Row, SqlValue, Store},
 };
 
@@ -112,6 +113,7 @@ pub struct MonitoringApi<A> {
     store: Store,
     auth: Arc<A>,
     clock: Arc<dyn Clock>,
+    policy: PolicyCache,
 }
 
 impl<A> Clone for MonitoringApi<A> {
@@ -120,6 +122,7 @@ impl<A> Clone for MonitoringApi<A> {
             store: self.store.clone(),
             auth: Arc::clone(&self.auth),
             clock: Arc::clone(&self.clock),
+            policy: self.policy.clone(),
         }
     }
 }
@@ -133,7 +136,14 @@ where
             store,
             auth: Arc::new(auth),
             clock,
+            policy: PolicyCache::new(),
         }
+    }
+
+    /// Shares the process policy cache with this API.
+    pub fn with_policy(mut self, policy: PolicyCache) -> Self {
+        self.policy = policy;
+        self
     }
 
     /// Builds the three canonical `/api/...` routes.
@@ -319,7 +329,7 @@ where
             None => request,
         };
 
-        let repository = RevisionRepository::new(api.store.clone());
+        let repository = RevisionRepository::new(api.store.clone()).with_policy(api.policy.clone());
         let mut page = match repository.revision_page(request).await {
             Ok(page) => page,
             Err(error) => return monitoring_error(error, "attempts", started),
@@ -354,7 +364,7 @@ where
         now_ms,
     };
 
-    let repository = MonitoringRepository::new(api.store.clone());
+    let repository = MonitoringRepository::new(api.store.clone()).with_policy(api.policy.clone());
     let mut page = match repository.teacher_attempts_page(request).await {
         Ok(page) => page,
         Err(error) => return monitoring_error(error, "attempts", started),
@@ -402,7 +412,7 @@ where
         Err(error) => return query_error(error, "monitoring", started),
     };
     let now_ms = api.clock.now_ms();
-    let repository = MonitoringRepository::new(api.store.clone());
+    let repository = MonitoringRepository::new(api.store.clone()).with_policy(api.policy.clone());
 
     let active = match repository
         .open_attempts_in_room(now_ms, limit, actor.scoped_room())
@@ -430,7 +440,7 @@ where
     };
     let now_ms = api.clock.now_ms();
 
-    match build_dashboard(&api.store, now_ms, actor.scoped_room()).await {
+    match build_dashboard(&api.store, now_ms, actor.scoped_room(), &api.policy).await {
         Ok(dashboard) => {
             let body = DashboardResponse {
                 dashboard,
@@ -719,8 +729,9 @@ async fn build_dashboard(
     store: &Store,
     now_ms: i64,
     room_scope: Option<&str>,
+    policy: &PolicyCache,
 ) -> Result<DashboardBody, MonitoringError> {
-    let repository = MonitoringRepository::new(store.clone());
+    let repository = MonitoringRepository::new(store.clone()).with_policy(policy.clone());
     let counts: DashboardCounts = repository
         .dashboard_counts_in_room(now_ms, room_scope)
         .await?;
