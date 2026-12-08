@@ -203,17 +203,14 @@ jobs:
             --concurrency=40 \
             --quiet
 
-      - name: Set up Node.js for Firebase Hosting
-        uses: actions/setup-node@v4
+      - name: Download frontend build for Firebase Hosting
+        uses: actions/download-artifact@v4
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          name: frontend-build
+          path: frontend/build
 
-      - name: Build SPA and deploy Firebase Hosting
+      - name: Deploy Firebase Hosting
         run: |
-          npm --prefix frontend ci
-          npm --prefix frontend run build
           npm_config_engine_strict=false npx --yes firebase-tools@latest deploy \
             --only hosting \
             --project "${GCP_PROJECT}" \
