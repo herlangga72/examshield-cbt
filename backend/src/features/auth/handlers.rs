@@ -112,9 +112,11 @@ impl Clock for SystemClock {
 const LOGIN_CACHE_TTL_MS: i64 = 2 * 24 * 60 * 60 * 1_000;
 const LOGIN_CACHE_MAX_ENTRIES: usize = 1_024;
 
+type LoginCacheMap = HashMap<(String, i64), ([u8; 32], i64)>;
+
 #[derive(Clone, Default)]
 struct VerifiedLoginCache {
-    entries: Arc<Mutex<HashMap<(String, i64), ([u8; 32], i64)>>>,
+    entries: Arc<Mutex<LoginCacheMap>>,
 }
 
 impl VerifiedLoginCache {
