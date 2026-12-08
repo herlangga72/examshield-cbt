@@ -72,4 +72,3 @@ unsafe_code = "forbid"
 codegen-units = 1
 lto = "fat"
 strip = "symbols"
-strip = "symbols"
