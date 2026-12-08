@@ -2,6 +2,22 @@ name: CI/CD
 
 # PRs run checks only. Pushes to master (and manual dispatches) deploy to GCP
 # via Workload Identity Federation after all check jobs pass.
+#
+# Shape of the pipeline:
+#   prepare  -> builds the container image exactly once and warms the shared
+#               Docker layer cache. Deploy reuses that image instead of
+#               rebuilding it.
+#   frontend -> unit tests, type checks, and the SPA build artifact.
+#   rust     -> formatting, lint, and the full test build. It saves the Cargo
+#               cache once; migrations and e2e restore it instead of rebuilding.
+#   migrations -> schema and migration tests, reusing the Rust build cache.
+#   e2e      -> Playwright against the Rust API, reusing the SPA artifact and
+#               the cached backend build.
+#   deploy   -> runs migrations from the prepared image, then deploys it.
+#
+# Every heavy download is cached: npm (setup-node), Cargo (rust-cache),
+# Playwright browsers, and Docker layers (gha). Deploy never compiles Rust or
+# rebuilds the image again.
 on:
   push:
     branches: [master]
@@ -20,8 +36,61 @@ env:
   RUST_BACKTRACE: 1
   CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
   CARGO_NET_RETRY: 10
+  GCP_PROJECT: examshield-cbt-2026
+  GCP_REGION: asia-southeast2
+  CLOUD_RUN_SERVICE: examshield-rust-candidate
+  AR_IMAGE: asia-southeast2-docker.pkg.dev/examshield-cbt-2026/examshield/rust-candidate
 
 jobs:
+  # Builds the one image the whole pipeline uses. Tests run in parallel with
+  # this job, and deploy consumes the tag it produces.
+  prepare:
+    name: Prepare image
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      image_tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Compute image tag
+        id: meta
+        run: echo "tag=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Authenticate to GCP (OIDC)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up Cloud SDK
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Docker for Artifact Registry
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        run: gcloud auth configure-docker "${GCP_REGION}-docker.pkg.dev" --quiet
+
+      # One build, one push. `latest` and the SHA tag share a layer set, so the
+      # registry stores the image once.
+      - name: Build and push container image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+          tags: |
+            ${{ env.AR_IMAGE }}:${{ steps.meta.outputs.tag }}
+            ${{ env.AR_IMAGE }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
   frontend:
     name: SvelteKit SPA
     runs-on: ubuntu-latest
@@ -51,6 +120,9 @@ jobs:
     name: SQL migrations
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Depends on the Rust job so the compiled dependency graph is already in
+    # the shared Cargo cache and crate downloads are not repeated.
+    needs: [rust]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -130,17 +202,12 @@ jobs:
   deploy:
     name: Deploy to GCP
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    needs: [frontend, migrations, rust, e2e]
+    timeout-minutes: 20
+    needs: [prepare, frontend, migrations, rust, e2e]
     if: (github.event_name == 'push' && github.ref == 'refs/heads/master') || github.event_name == 'workflow_dispatch'
     permissions:
       contents: read
       id-token: write
-    env:
-      GCP_PROJECT: examshield-cbt-2026
-      GCP_REGION: asia-southeast2
-      CLOUD_RUN_SERVICE: examshield-rust-candidate
-      AR_IMAGE: asia-southeast2-docker.pkg.dev/examshield-cbt-2026/examshield/rust-candidate
     steps:
       - uses: actions/checkout@v5
 
@@ -156,49 +223,26 @@ jobs:
       - name: Configure Docker for Artifact Registry
         run: gcloud auth configure-docker "${GCP_REGION}-docker.pkg.dev" --quiet
 
-      - name: Set up Rust for Turso migrations
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.94.1
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: backend -> target
-
-      - name: Install libclang for migration runner
-        run: sudo apt-get update && sudo apt-get install -y libclang-dev
-
+      # The migrate binary is embedded in the prepared image, so deployment
+      # never recompiles Rust. Migrations always match the code being shipped.
       - name: Apply pending Turso migrations
+        env:
+          IMAGE: ${{ env.AR_IMAGE }}:${{ needs.prepare.outputs.image_tag }}
         run: |
           set -euo pipefail
-          TURSO_DATABASE_URL="$(gcloud secrets versions access latest --secret=examshield-rust-turso-url --project="${GCP_PROJECT}")" \
-          TURSO_AUTH_TOKEN="$(gcloud secrets versions access latest --secret=examshield-rust-turso-token --project="${GCP_PROJECT}")" \
-          cargo run --locked --manifest-path backend/Cargo.toml --bin migrate
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Compute image tag
-        id: meta
-        run: echo "tag=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
-
-      - name: Build and push container image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: true
-          tags: |
-            ${{ env.AR_IMAGE }}:${{ steps.meta.outputs.tag }}
-            ${{ env.AR_IMAGE }}:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          TURSO_URL="$(gcloud secrets versions access latest --secret=examshield-rust-turso-url --project="${GCP_PROJECT}")"
+          TURSO_TOKEN="$(gcloud secrets versions access latest --secret=examshield-rust-turso-token --project="${GCP_PROJECT}")"
+          docker run --rm --entrypoint /app/migrate \
+            -e TURSO_DATABASE_URL="$TURSO_URL" \
+            -e TURSO_AUTH_TOKEN="$TURSO_TOKEN" \
+            "$IMAGE"
 
       - name: Deploy Cloud Run service
         run: |
           gcloud run services update "${CLOUD_RUN_SERVICE}" \
             --project="${GCP_PROJECT}" \
             --region="${GCP_REGION}" \
-            --image="${AR_IMAGE}:${{ steps.meta.outputs.tag }}" \
+            --image="${AR_IMAGE}:${{ needs.prepare.outputs.image_tag }}" \
             --memory=1Gi \
             --concurrency=40 \
             --quiet

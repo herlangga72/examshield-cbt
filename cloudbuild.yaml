@@ -61,17 +61,14 @@ steps:
       - ${_IMAGE}:latest
       - ${_SRC}
 
+  # Both tags point at the same image, so a single `--all-tags` push uploads
+  # the layer set once instead of running two separate push steps.
   - id: push
     name: gcr.io/cloud-builders/docker
     args:
       - push
-      - ${_IMAGE}:$BUILD_ID
-
-  - id: push-latest
-    name: gcr.io/cloud-builders/docker
-    args:
-      - push
-      - ${_IMAGE}:latest
+      - --all-tags
+      - ${_IMAGE}
 
   - id: deploy-cloud-run
     name: gcr.io/cloud-builders/gcloud

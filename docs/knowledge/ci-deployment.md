@@ -18,15 +18,23 @@ sources:
 ---
 # Current CI behavior
 
-GitHub Actions runs on pushes to `master` and pull requests. It validates frontend tests/type checks/build, migration schemas/tests, Rust formatting/lint/tests, and local Playwright E2E. Workflow permissions are read-only for repository contents. It does not publish an image, deploy a service, provision cloud resources, or require deployment credentials.
+GitHub Actions runs on pushes to `master`, pull requests, and manual dispatches. The pipeline is built around a single `prepare` job:
 
-The legacy deployment webhook was disabled during CI setup to prevent pushes from triggering its old deployment behavior. Verify its actual state in GitHub before relying on that operational fact; do not re-enable it until its behavior is safely replaced and separately approved.
+- `prepare` builds the container image once. On `master`/dispatch it also pushes that image under one SHA tag plus `latest`; on pull requests it builds without pushing. Docker layers are cached with the GitHub Actions cache, so later builds reuse previous layers.
+- `frontend` runs unit tests, Firestore migration tests, type checks, and builds the static SPA. The SPA build is uploaded once and reused by E2E and the deploy job.
+- `migrations` and `rust` run schema, formatting, lint, and test checks. Both restore the shared Cargo cache (`Swatinem/rust-cache`) instead of downloading crates again.
+- `e2e` restores the SPA artifact and cached Playwright browsers and runs the isolated local suite.
+- `deploy` waits for all checks plus `prepare`, then runs `migrate` from the prepared image and points Cloud Run at the same image. It never recompiles Rust or rebuilds the container image.
+
+Workflow-level permissions are read-only for repository contents. The `prepare` and `deploy` jobs add `id-token: write` for keyless Workload Identity Federation; no long-lived service-account keys are stored. No `secrets.*` values are used.
+
+The legacy Cloud Build webhook was disabled during CI setup to prevent pushes from triggering its old deployment behavior. Verify its actual state in GitHub/Cloud Build before relying on that operational fact. Do not run the Cloud Build trigger and the GitHub Actions deploy at the same time; choose one deployment path so the same image is not built and deployed twice.
 
 # Deployment boundary
 
-The checked-in staging Cloud Run/Firebase files and production-candidate runbook have their own stated status, preconditions, and safety gates. They are not equivalent to a deployed or verified environment. Read each runbook's status header and confirm actual cloud resources and ownership before operating. No CI workflow currently invokes them.
+The checked-in staging Cloud Run/Firebase files and production-candidate runbook have their own stated status, preconditions, and safety gates. They are not equivalent to a deployed or verified environment. Read each runbook's status header and confirm actual cloud resources and ownership before operating. The GitHub Actions `deploy` job is the only CI path wired to those production resources.
 
-No automatic deployment is authorized by the checks-only workflow. Any change that adds deployments, cloud credentials, production cutover, or resource cleanup requires separate explicit user approval and review of the exact target and rollback procedure.
+No automatic deployment other than the reviewed `deploy` job is authorized by this workflow. Any change that adds new deployments, cloud credentials, production cutover, or resource cleanup requires separate explicit user approval and review of the exact target and rollback procedure.
 
 # Terraform decision
 

@@ -33,8 +33,9 @@ test('CI/CD keeps least-privilege permissions and deploys only on master via key
 		);
 	}
 
+	assert.match(workflow, /^\s{2}prepare:\s*$/m);
 	assert.match(workflow, /^\s{2}deploy:\s*$/m);
-	assert.match(workflow, /^\s{4}needs:\s*\[frontend,\s*migrations,\s*rust,\s*e2e\]\s*$/m);
+	assert.match(workflow, /^\s{4}needs:\s*\[prepare,\s*frontend,\s*migrations,\s*rust,\s*e2e\]\s*$/m);
 	assert.match(
 		workflow,
 		/if:\s*\(github\.event_name == 'push' && github\.ref == 'refs\/heads\/master'\)/
@@ -48,7 +49,7 @@ test('CI/CD keeps least-privilege permissions and deploys only on master via key
 test('CI covers frontend, migrations, Rust, and local E2E checks', () => {
 	const workflow = read('.github/workflows/ci.yml');
 
-	for (const job of ['frontend:', 'migrations:', 'rust:', 'e2e:']) {
+	for (const job of ['prepare:', 'frontend:', 'migrations:', 'rust:', 'e2e:']) {
 		assert.match(workflow, new RegExp(`^\\s{2}${job}`, 'm'), `missing ${job} job`);
 	}
 
@@ -71,6 +72,22 @@ test('CI covers frontend, migrations, Rust, and local E2E checks', () => {
 	assert.ok(workflow.includes('sudo apt-get install -y libclang-dev'));
 	assert.ok(workflow.includes('npx playwright install --with-deps chromium'));
 	assert.equal(workflow.includes('test:e2e\n'), false, 'use the isolated local E2E runner');
+});
+
+test('CI builds the container image once and deploy reuses it', () => {
+	const workflow = read('.github/workflows/ci.yml');
+
+	assert.equal(
+		(workflow.match(/docker\/build-push-action@v6/g) || []).length,
+		1,
+		'the container image must be built in exactly one job'
+	);
+	assert.match(workflow, /needs\.prepare\.outputs\.image_tag/);
+	assert.equal(
+		workflow.includes('cargo run --locked --manifest-path backend/Cargo.toml --bin migrate'),
+		false,
+		'deploy must run migrations from the prepared image instead of recompiling'
+	);
 });
 
 test('CI uses the committed Rust toolchain and Node major versions', () => {
