@@ -131,6 +131,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: backend -> target
+          # Drop the per-job suffix so migrations and e2e restore the exact
+          # cache saved by the rust job instead of downloading crates again.
+          add-job-id-key: false
       - name: Install sqlite3 and libclang
         run: sudo apt-get update && sudo apt-get install -y sqlite3 libclang-dev
       - run: bash backend/migrations/tests/schema_test.sh
@@ -154,6 +157,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: backend -> target
+          # Drop the per-job suffix so migrations and e2e restore the exact
+          # cache saved by the rust job instead of downloading crates again.
+          add-job-id-key: false
       - name: Install libclang
         run: sudo apt-get update && sudo apt-get install -y libclang-dev
       - run: cargo fmt --all --check
@@ -181,6 +187,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: backend -> target
+          # Drop the per-job suffix so migrations and e2e restore the exact
+          # cache saved by the rust job instead of downloading crates again.
+          add-job-id-key: false
       - name: Install libclang
         run: sudo apt-get update && sudo apt-get install -y libclang-dev
       - run: npm ci
