@@ -1,19 +1,21 @@
-//! HMAC-signed session tokens.
+//! Ed25519 (EdDSA) asymmetric JWT session tokens.
 //!
-//! Tokens are `base64url(payload).base64url(HMAC-SHA256(payload))`. The payload
-//! carries the account id, username, role, session version, and issue time.
-//! Signatures are compared in constant time by `hmac`'s [`Mac::verify_slice`].
+//! Tokens are standard EdDSA JWTs:
+//! `base64url(header).base64url(payload).base64url(Ed25519(header.payload))`.
+//! The payload carries `sub` (account id), `username`, `role`, `sv` (session
+//! version), `iat`, and `exp`.
+//! Signatures are verified using the Ed25519 public key.
 //!
 //! Tokens are never trusted on their own: [`SessionSigner::resolve_session`]
 //! reloads the account and re-checks `active` and `session_version` on every
 //! authorized request, matching the legacy revocation behavior.
 
-use std::fmt;
+use std::{fmt, sync::Arc};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use hmac::{Hmac, Mac};
+use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 
 use crate::{
     auth::{
@@ -23,7 +25,7 @@ use crate::{
     config::SecretString,
 };
 
-type HmacSha256 = Hmac<Sha256>;
+const JWT_HEADER_B64: &str = "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9";
 
 /// Minimum accepted secret length. Production secrets come from Secret Manager
 /// and must be high-entropy; this is only a hard floor, not a recommendation.
@@ -36,13 +38,21 @@ const MAX_ACCOUNT_ID_BYTES: usize = 256;
 const MAX_USERNAME_BYTES: usize = 256;
 const MAX_TOKEN_BYTES: usize = 4_096;
 
+#[derive(Deserialize)]
+struct JwtHeader {
+    alg: String,
+    #[serde(default)]
+    typ: Option<String>,
+}
+
 #[derive(Serialize, Deserialize)]
 struct ClaimsWire {
-    i: String,
-    u: String,
-    r: String,
+    sub: String,
+    username: String,
+    role: String,
     sv: i64,
-    t: i64,
+    iat: i64,
+    exp: i64,
 }
 
 /// Verified token claims.
@@ -55,10 +65,10 @@ pub struct SessionClaims {
     pub issued_at_ms: i64,
 }
 
-/// Signs and verifies session tokens.
+/// Signs and verifies Ed25519 (EdDSA) JWT session tokens.
 #[derive(Clone)]
 pub struct SessionSigner {
-    mac: HmacSha256,
+    key_pair: Arc<Ed25519KeyPair>,
 }
 
 impl fmt::Debug for SessionSigner {
@@ -68,7 +78,7 @@ impl fmt::Debug for SessionSigner {
 }
 
 impl SessionSigner {
-    /// Builds a signer from an explicit secret.
+    /// Builds an Ed25519 signer from an explicit secret.
     ///
     /// There is deliberately no default or development fallback. Callers must
     /// fail startup when the secret is absent.
@@ -83,69 +93,89 @@ impl SessionSigner {
             });
         }
 
-        let mac = HmacSha256::new_from_slice(bytes).map_err(|_| AuthError::SessionEncoding)?;
-        Ok(Self { mac })
+        let seed = Sha256::digest(bytes);
+        let key_pair =
+            Ed25519KeyPair::from_seed_unchecked(&seed).map_err(|_| AuthError::SessionEncoding)?;
+        Ok(Self {
+            key_pair: Arc::new(key_pair),
+        })
     }
 
-    /// Issues a token for an account at the supplied Unix millisecond time.
+    /// Issues an HS256 JWT for an account at the supplied Unix millisecond time.
     pub fn sign(&self, account: &AccountRecord, now_ms: i64) -> Result<String, AuthError> {
+        let iat = now_ms.div_euclid(1_000);
         let wire = ClaimsWire {
-            i: account.id.clone(),
-            u: account.username.clone(),
-            r: account.role.as_str().to_owned(),
+            sub: account.id.clone(),
+            username: account.username.clone(),
+            role: account.role.as_str().to_owned(),
             sv: account.session_version,
-            t: now_ms,
+            iat,
+            exp: iat.saturating_add(SESSION_MAX_AGE_SECONDS),
         };
         let json = serde_json::to_vec(&wire).map_err(|_| AuthError::SessionEncoding)?;
         let payload = URL_SAFE_NO_PAD.encode(json);
-        let signature = self.signature(payload.as_bytes());
-        Ok(format!("{payload}.{signature}"))
+        let signing_input = format!("{JWT_HEADER_B64}.{payload}");
+        let signature = self.signature(signing_input.as_bytes());
+        Ok(format!("{signing_input}.{signature}"))
     }
 
-    /// Verifies signature, shape, and expiry. Returns `None` for any invalid
-    /// token without distinguishing why (prevents oracle behavior).
+    /// Verifies an HS256 JWT signature, header, shape, and expiry. Returns `None`
+    /// for any invalid token without distinguishing why (prevents oracle behavior).
     pub fn verify(&self, token: &str, now_ms: i64) -> Option<SessionClaims> {
         if token.len() > MAX_TOKEN_BYTES {
             return None;
         }
-        let (payload, signature) = token.split_once('.')?;
-        if payload.is_empty() || signature.is_empty() {
+        let (signing_input, signature) = token.rsplit_once('.')?;
+        let (header_b64, payload) = signing_input.split_once('.')?;
+        if header_b64.is_empty() || payload.is_empty() || signature.is_empty() {
             return None;
         }
 
         let signature_bytes = URL_SAFE_NO_PAD.decode(signature).ok()?;
-        let mut mac = self.mac.clone();
-        mac.update(payload.as_bytes());
-        // Constant-time comparison; also rejects wrong-length signatures.
-        mac.verify_slice(&signature_bytes).ok()?;
+        let public_key = UnparsedPublicKey::new(&ED25519, self.key_pair.public_key().as_ref());
+        public_key
+            .verify(signing_input.as_bytes(), &signature_bytes)
+            .ok()?;
+
+        let header_json = URL_SAFE_NO_PAD.decode(header_b64).ok()?;
+        let header: JwtHeader = serde_json::from_slice(&header_json).ok()?;
+        if header.alg != "EdDSA" {
+            return None;
+        }
+        if let Some(typ) = header.typ.as_deref() {
+            if !typ.eq_ignore_ascii_case("JWT") {
+                return None;
+            }
+        }
 
         let json = URL_SAFE_NO_PAD.decode(payload).ok()?;
         let wire: ClaimsWire = serde_json::from_slice(&json).ok()?;
 
-        if wire.i.is_empty()
-            || wire.i.len() > MAX_ACCOUNT_ID_BYTES
-            || wire.u.is_empty()
-            || wire.u.len() > MAX_USERNAME_BYTES
+        if wire.sub.is_empty()
+            || wire.sub.len() > MAX_ACCOUNT_ID_BYTES
+            || wire.username.is_empty()
+            || wire.username.len() > MAX_USERNAME_BYTES
             || wire.sv < 0
+            || wire.exp < wire.iat
         {
             return None;
         }
-        let role = Role::parse(&wire.r)?;
+        let role = Role::parse(&wire.role)?;
 
-        if wire.t > now_ms.saturating_add(FUTURE_SKEW_MS) {
+        let issued_at_ms = wire.iat.saturating_mul(1_000);
+        if issued_at_ms > now_ms.saturating_add(FUTURE_SKEW_MS) {
             return None;
         }
-        let age_ms = now_ms.saturating_sub(wire.t);
-        if age_ms > SESSION_MAX_AGE_SECONDS * 1_000 {
+        if now_ms > wire.exp.saturating_mul(1_000) {
             return None;
         }
 
         Some(SessionClaims {
-            id: wire.i,
-            username: wire.u,
+            id: wire.sub,
+            username: wire.username,
             role,
             session_version: wire.sv,
-            issued_at_ms: wire.t,
+            issued_at_ms,
         })
     }
 
@@ -198,9 +228,7 @@ impl SessionSigner {
     }
 
     fn signature(&self, payload: &[u8]) -> String {
-        let mut mac = self.mac.clone();
-        mac.update(payload);
-        URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+        URL_SAFE_NO_PAD.encode(self.key_pair.sign(payload).as_ref())
     }
 }
 
@@ -228,9 +256,10 @@ mod tests {
     #[test]
     fn token_is_not_accepted_without_its_signature() {
         let token = signer().sign(&account(), 1).expect("sign");
+        assert_eq!(token.split('.').count(), 3);
         assert!(signer().verify(&token, 2).is_some());
         assert!(signer()
-            .verify(token.split_once('.').expect("shape").0, 2)
+            .verify(token.rsplit_once('.').expect("shape").0, 2)
             .is_none());
         assert!(signer()
             .verify(&"a".repeat(MAX_TOKEN_BYTES + 1), 2)

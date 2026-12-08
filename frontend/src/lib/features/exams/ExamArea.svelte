@@ -19,7 +19,10 @@
 		if (!value) return 'about:blank';
 		try {
 			const parsed = new URL(value);
-			if (parsed.hostname === 'docs.google.com' && parsed.pathname.startsWith('/forms/')) {
+			if (
+				(parsed.hostname === 'docs.google.com' && parsed.pathname.startsWith('/forms/')) ||
+				parsed.hostname === 'forms.gle'
+			) {
 				parsed.searchParams.set('embedded', 'true');
 			}
 			return parsed.toString();

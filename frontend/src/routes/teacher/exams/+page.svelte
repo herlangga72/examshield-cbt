@@ -251,6 +251,10 @@
 				placeholder="https://docs.google.com/forms/d/e/.../viewform"
 				class="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-base sm:text-sm outline-none focus:ring-2 focus:ring-indigo-500"
 			/>
+			<p class="mt-1 text-[11px] text-slate-500">
+				Pastikan Google Form tidak mewajibkan login Google (matikan <em>Limit to 1 response</em>,
+				<em>Verified email</em>, dan pembatasan organisasi) agar bisa dimuat di iframe ujian.
+			</p>
 		</div>
 
 		<button

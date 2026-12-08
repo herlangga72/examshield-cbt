@@ -320,7 +320,9 @@
 							class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-indigo-500"
 						/>
 						<p class="text-[11px] text-slate-400">
-							Kosongkan untuk memakai fallback <code>GOOGLE_FORM_URL</code> dari .env.
+							Kosongkan untuk memakai fallback <code>GOOGLE_FORM_URL</code> dari .env. Pastikan
+							form tidak mewajibkan login Google (matikan <em>Limit to 1 response</em> dan
+							pembatasan organisasi) agar bisa dimuat di iframe ujian.
 						</p>
 						{#if urlError}
 							<p class="text-xs text-rose-600 font-medium">{urlError}</p>

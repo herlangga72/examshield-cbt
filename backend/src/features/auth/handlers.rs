@@ -26,8 +26,9 @@
 //!   client, and no response includes the session secret or a password hash.
 
 use std::{
+    collections::HashMap,
     fmt,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -41,6 +42,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::{
@@ -107,6 +109,50 @@ impl Clock for SystemClock {
     }
 }
 
+const LOGIN_CACHE_TTL_MS: i64 = 2 * 24 * 60 * 60 * 1_000;
+const LOGIN_CACHE_MAX_ENTRIES: usize = 1_024;
+
+#[derive(Clone, Default)]
+struct VerifiedLoginCache {
+    entries: Arc<Mutex<HashMap<(String, i64), ([u8; 32], i64)>>>,
+}
+
+impl VerifiedLoginCache {
+    fn digest(password: &str) -> [u8; 32] {
+        Sha256::digest(password.as_bytes()).into()
+    }
+
+    fn verify(&self, account_id: &str, session_version: i64, password: &str, now_ms: i64) -> bool {
+        let candidate = Self::digest(password);
+        let Ok(mut guard) = self.entries.lock() else {
+            return false;
+        };
+        let key = (account_id.to_owned(), session_version);
+        let Some((stored_digest, verified_at_ms)) = guard.get(&key).copied() else {
+            return false;
+        };
+        if now_ms.saturating_sub(verified_at_ms) > LOGIN_CACHE_TTL_MS {
+            guard.remove(&key);
+            return false;
+        }
+        stored_digest == candidate
+    }
+
+    fn insert(&self, account_id: &str, session_version: i64, password: &str, now_ms: i64) {
+        let digest = Self::digest(password);
+        let Ok(mut guard) = self.entries.lock() else {
+            return;
+        };
+        if guard.len() >= LOGIN_CACHE_MAX_ENTRIES {
+            guard.retain(|_, (_, ts)| now_ms.saturating_sub(*ts) <= LOGIN_CACHE_TTL_MS);
+            if guard.len() >= LOGIN_CACHE_MAX_ENTRIES {
+                guard.clear();
+            }
+        }
+        guard.insert((account_id.to_owned(), session_version), (digest, now_ms));
+    }
+}
+
 /// Injected dependencies for the auth HTTP handlers.
 #[derive(Clone)]
 pub struct AuthState {
@@ -115,6 +161,7 @@ pub struct AuthState {
     csrf: CsrfPolicy,
     cookie_secure: bool,
     clock: Arc<dyn Clock>,
+    login_cache: VerifiedLoginCache,
     #[cfg(feature = "test-local")]
     before_password_upgrade: Option<BeforePasswordUpgradeHook>,
 }
@@ -148,6 +195,7 @@ impl AuthState {
             csrf,
             cookie_secure,
             clock: Arc::new(SystemClock),
+            login_cache: VerifiedLoginCache::default(),
             #[cfg(feature = "test-local")]
             before_password_upgrade: None,
         }
@@ -238,7 +286,7 @@ async fn login(State(state): State<AuthState>, body: Bytes) -> Response {
     let normalized = password::normalize_username(&request.username);
 
     let (account, password_upgrade) =
-        match authenticate(&state.repository, &normalized, &request.password).await {
+        match authenticate(&state, &normalized, &request.password).await {
             Ok(Authentication::Verified {
                 account,
                 password_upgrade,
@@ -373,7 +421,7 @@ enum Authentication {
 /// verification. `Err(())` marks a repository or hashing failure, which the
 /// handler turns into a sanitized 500.
 async fn authenticate(
-    repository: &AccountRepository,
+    state: &AuthState,
     normalized: &str,
     supplied_password: &str,
 ) -> Result<Authentication, ()> {
@@ -387,7 +435,8 @@ async fn authenticate(
         return Ok(Authentication::Rejected);
     }
 
-    let account = repository
+    let account = state
+        .repository
         .find_account_by_username(normalized)
         .await
         .map_err(|_| ())?;
@@ -397,13 +446,24 @@ async fn authenticate(
         return Ok(Authentication::Rejected);
     };
 
+    let now_ms = state.clock.now_ms();
+    if state
+        .login_cache
+        .verify(&account.id, account.session_version, supplied_password, now_ms)
+    {
+        return Ok(Authentication::Verified {
+            account,
+            password_upgrade: None,
+        });
+    }
+
     // Argon2id intentionally costs ~20 MiB and several milliseconds. Running
     // it on a Tokio worker stalls unrelated requests, so credential hashing
     // must stay on the blocking pool.
     let password_hash = account.password_hash.clone();
-    let supplied_password = supplied_password.to_owned();
+    let supplied_password_owned = supplied_password.to_owned();
     let verification = password::bounded_blocking(move || {
-        password::verify_password_and_upgrade(&password_hash, &supplied_password)
+        password::verify_password_and_upgrade(&password_hash, &supplied_password_owned)
     })
     .await
     .map_err(|_| ())?;
@@ -416,6 +476,10 @@ async fn authenticate(
     if verification.rehash_required && verification.upgraded_hash.is_none() {
         return Err(());
     }
+
+    state
+        .login_cache
+        .insert(&account.id, account.session_version, supplied_password, now_ms);
 
     Ok(Authentication::Verified {
         account,

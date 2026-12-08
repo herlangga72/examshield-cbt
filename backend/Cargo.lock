@@ -330,6 +330,7 @@ dependencies = [
  "mime_guess",
  "percent-encoding",
  "rand_core",
+ "ring",
  "serde",
  "serde_json",
  "sha2",
