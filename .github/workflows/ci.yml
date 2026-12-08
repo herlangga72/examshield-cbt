@@ -70,10 +70,6 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
 
-      - name: Set up Cloud SDK
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-        uses: google-github-actions/setup-gcloud@v2
-
       - name: Configure Docker for Artifact Registry
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         run: gcloud auth configure-docker "${GCP_REGION}-docker.pkg.dev" --quiet
@@ -164,7 +160,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libclang-dev
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --all-targets --features test-local -- -D warnings
-      - run: cargo test --locked --features test-local
+      - uses: taiki-e/install-action@nextest
+      - run: cargo nextest run --locked --features test-local
 
   e2e:
     name: Local Playwright E2E
@@ -226,9 +223,6 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
 
-      - name: Set up Cloud SDK
-        uses: google-github-actions/setup-gcloud@v2
-
       - name: Configure Docker for Artifact Registry
         run: gcloud auth configure-docker "${GCP_REGION}-docker.pkg.dev" --quiet
 
@@ -262,9 +256,15 @@ jobs:
           name: frontend-build
           path: frontend/build
 
+      - name: Cache firebase-tools
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm/_npx
+          key: npx-firebase-tools-${{ runner.os }}-15.38.1
+
       - name: Deploy Firebase Hosting
         run: |
-          npm_config_engine_strict=false npx --yes firebase-tools@latest deploy \
+          npm_config_engine_strict=false npx --yes firebase-tools@15.38.1 deploy \
             --only hosting \
             --project "${GCP_PROJECT}" \
             --config firebase.production-live-rust.json \

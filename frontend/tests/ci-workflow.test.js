@@ -60,7 +60,7 @@ test('CI covers frontend, migrations, Rust, and local E2E checks', () => {
 		'npm run build',
 		'cargo fmt --all --check',
 		'cargo clippy --locked --all-targets --features test-local -- -D warnings',
-		'cargo test --locked --features test-local',
+		'cargo nextest run --locked --features test-local',
 		'cargo test --locked --features test-local --test migrations',
 		'node tests/e2e/run-local.mjs --skip-build'
 	]) {

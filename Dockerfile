@@ -81,10 +81,27 @@ RUN apt-get update \
 	&& rm -rf /var/lib/apt/lists/*
 
 COPY backend/Cargo.toml backend/Cargo.lock backend/rust-toolchain.toml ./
+
+# Compile third-party dependencies once, using throwaway sources, so that a
+# backend/src-only change reuses the expensive dependency layer. The real
+# sources are copied afterwards and only the local crate is rebuilt.
+RUN set -eu; \
+	mkdir -p src/bin; \
+	echo '' > src/lib.rs; \
+	echo 'fn main() {}' > src/main.rs; \
+	echo 'fn main() {}' > src/bin/migrate.rs; \
+	echo 'fn main() {}' > src/bin/bootstrap.rs; \
+	cargo build --release --locked --bin examshield-backend --bin migrate --bin bootstrap; \
+	rm -rf src
+
 COPY backend/src ./src
 COPY backend/migrations ./migrations
 
-RUN cargo build --release --locked --bin examshield-backend --bin migrate --bin bootstrap
+# COPY can preserve source mtimes older than the dependency-layer artifacts,
+# which makes Cargo skip rebuilding the local crate and ship the dummy
+# binaries. Touch the real sources so the final build always runs.
+RUN find src migrations -type f -exec touch {} + \
+	&& cargo build --release --locked --bin examshield-backend --bin migrate --bin bootstrap
 
 # ---------------------------------------------------------------------------
 # Runtime: distroless, non-root, no shell, no package manager, no secrets.
