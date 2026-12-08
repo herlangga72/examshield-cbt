@@ -49,7 +49,7 @@ test('CI/CD keeps least-privilege permissions and deploys only on master via key
 test('CI covers frontend, migrations, Rust, and local E2E checks', () => {
 	const workflow = read('.github/workflows/ci.yml');
 
-	for (const job of ['prepare:', 'frontend:', 'migrations:', 'rust-build:', 'rust:', 'e2e:', 'lint:']) {
+	for (const job of ['prepare:', 'frontend:', 'migrations:', 'rust:', 'e2e:', 'lint:']) {
 		assert.match(workflow, new RegExp(`^\\s{2}${job}`, 'm'), `missing ${job} job`);
 	}
 
@@ -61,7 +61,8 @@ test('CI covers frontend, migrations, Rust, and local E2E checks', () => {
 		'cargo fmt --all --check',
 		'cargo clippy --locked --all-targets --features test-local -- -D warnings',
 		'cargo test --locked --features test-local',
-		'cargo test --locked --features test-local --no-run',
+		'cargo nextest run --locked --features test-local',
+		'--partition count:${{ matrix.shard }}/2',
 		'cargo test --locked --features test-local --test migrations',
 		'node tests/e2e/run-local.mjs --skip-build'
 	]) {
