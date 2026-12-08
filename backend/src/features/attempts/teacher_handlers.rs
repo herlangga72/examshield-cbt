@@ -76,6 +76,7 @@ use tracing::error;
 
 use crate::{
     attempts::{
+        cache::AttemptCache,
         lifecycle::AttemptError,
         model::{
             effective_status, is_locked_with, normalize_exam_room, remaining_seconds,
@@ -248,6 +249,7 @@ pub struct TeacherApi<A> {
     codes: Arc<dyn UnlockCodeSource>,
     webhook: Option<Arc<dyn EventWebhookDispatcher>>,
     policy: PolicyCache,
+    cache: AttemptCache,
 }
 
 impl<A> Clone for TeacherApi<A> {
@@ -260,6 +262,7 @@ impl<A> Clone for TeacherApi<A> {
             codes: Arc::clone(&self.codes),
             webhook: self.webhook.as_ref().map(Arc::clone),
             policy: self.policy.clone(),
+            cache: self.cache.clone(),
         }
     }
 }
@@ -276,6 +279,7 @@ impl<A: TeacherAuth> TeacherApi<A> {
             codes: Arc::new(SecureUnlockCodes),
             webhook: None,
             policy: PolicyCache::new(),
+            cache: AttemptCache::new(),
         }
     }
 
@@ -290,8 +294,16 @@ impl<A: TeacherAuth> TeacherApi<A> {
         self
     }
 
+    /// Shares the process heartbeat snapshot cache.
+    pub fn with_attempt_cache(mut self, cache: AttemptCache) -> Self {
+        self.cache = cache;
+        self
+    }
+
     fn repository(&self) -> AttemptRepository {
-        AttemptRepository::new(self.store.clone()).with_policy(self.policy.clone())
+        AttemptRepository::new(self.store.clone())
+            .with_policy(self.policy.clone())
+            .with_attempt_cache(self.cache.clone())
     }
 
     pub fn with_unlock_codes(mut self, codes: Arc<dyn UnlockCodeSource>) -> Self {

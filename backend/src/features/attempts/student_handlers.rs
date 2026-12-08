@@ -70,6 +70,7 @@ use crate::attempts::model::{
     ExamSnapshot,
 };
 use crate::attempts::repository::{AttemptRepository, AttemptRepositoryError};
+use crate::attempts::AttemptCache;
 use crate::exams::repository::{resolve_form_url, ExamRepository, PublicExam};
 use crate::settings::PolicyCache;
 use crate::{
@@ -216,6 +217,12 @@ impl StudentState {
     /// Shares the process policy cache with the attempt repository.
     pub fn with_policy(mut self, policy: PolicyCache) -> Self {
         self.attempts = self.attempts.clone().with_policy(policy);
+        self
+    }
+
+    /// Shares the process heartbeat snapshot cache.
+    pub fn with_attempt_cache(mut self, cache: AttemptCache) -> Self {
+        self.attempts = self.attempts.clone().with_attempt_cache(cache);
         self
     }
 

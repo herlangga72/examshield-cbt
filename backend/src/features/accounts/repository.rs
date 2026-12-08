@@ -131,7 +131,7 @@ impl AccountRepository {
         validate_new_password(&new.password)?;
         // Argon2id is intentionally expensive; keep it off the async runtime.
         let password = new.password.clone();
-        let password_hash = tokio::task::spawn_blocking(move || password::hash_password(&password))
+        let password_hash = password::bounded_blocking(move || password::hash_password(&password))
             .await
             .map_err(|_| AccountError::Storage)?
             .map_err(|_| AccountError::Storage)?;
@@ -184,7 +184,7 @@ impl AccountRepository {
                 validate_new_password(value)?;
                 let password = value.to_owned();
                 Some(
-                    tokio::task::spawn_blocking(move || password::hash_password(&password))
+                    password::bounded_blocking(move || password::hash_password(&password))
                         .await
                         .map_err(|_| AccountError::Storage)?
                         .map_err(|_| AccountError::Storage)?,

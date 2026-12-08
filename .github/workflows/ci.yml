@@ -181,6 +181,8 @@ jobs:
             --project="${GCP_PROJECT}" \
             --region="${GCP_REGION}" \
             --image="${AR_IMAGE}:${{ steps.meta.outputs.tag }}" \
+            --memory=1Gi \
+            --concurrency=40 \
             --quiet
 
       - name: Set up Node.js for Firebase Hosting

@@ -227,9 +227,9 @@ The candidate starts with:
 |---|---|
 | `--min-instances` | `0` |
 | `--max-instances` | `5` |
-| `--concurrency` | `80` |
+| `--concurrency` | `40` |
 | `--cpu` | `1` |
-| `--memory` | `512Mi` |
+| `--memory` | `1Gi` |
 | `--timeout` | `60` |
 | `--cpu-throttling` | enabled, request-based billing |
 | `--ingress` | `all` because Hosting rewrites cannot attach OIDC |
@@ -545,9 +545,9 @@ gcloud run deploy "$SERVICE" \
   --port 8080 \
   --ingress all \
   --allow-unauthenticated \
-  --memory 512Mi \
+  --memory 1Gi \
   --cpu 1 \
-  --concurrency 80 \
+  --concurrency 40 \
   --min-instances 0 \
   --max-instances 5 \
   --timeout 60 \

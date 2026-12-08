@@ -402,7 +402,7 @@ async fn authenticate(
     // must stay on the blocking pool.
     let password_hash = account.password_hash.clone();
     let supplied_password = supplied_password.to_owned();
-    let verification = tokio::task::spawn_blocking(move || {
+    let verification = password::bounded_blocking(move || {
         password::verify_password_and_upgrade(&password_hash, &supplied_password)
     })
     .await
@@ -425,8 +425,8 @@ async fn authenticate(
 
 /// Runs the unknown/inactive-account dummy hash on the blocking pool so it
 /// keeps the same timing shape without occupying a runtime worker.
-async fn dummy_verify_off_thread(password: String) {
-    let _ = tokio::task::spawn_blocking(move || password::dummy_verify(&password)).await;
+async fn dummy_verify_off_thread(supplied_password: String) {
+    let _ = password::bounded_blocking(move || password::dummy_verify(&supplied_password)).await;
 }
 
 // ---------------------------------------------------------------------------

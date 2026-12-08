@@ -636,7 +636,7 @@ approval gate.
 
 | Resource | Guardrail |
 |---|---|
-| Cloud Run | `--min-instances=0`, `--max-instances=3`, `--cpu=1`, `--memory=512Mi`, `--concurrency=80`, `--timeout=60`, request-based billing via `--cpu-throttling` |
+| Cloud Run | `--min-instances=0`, `--max-instances=3`, `--cpu=1`, `--memory=1Gi`, `--concurrency=40`, `--timeout=60`, request-based billing via `--cpu-throttling` |
 | Cloud Run billing | No always-on instances, no minimum warm capacity, no healthcheck probe that requires instance-based billing |
 | Cloud Build | One-off manual builds, `E2_HIGHCPU_8`, 1-hour timeout; no push-triggered staging rebuild loop |
 | Artifact Registry | Keep the last 5 images and delete untagged images after 14 days; verify the policy after the first push |

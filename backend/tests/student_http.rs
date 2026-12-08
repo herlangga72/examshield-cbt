@@ -456,6 +456,15 @@ async fn heartbeat_reports_remaining_time_and_a_server_timing_header() {
     let id = start_attempt(&harness, CLIENT).await;
 
     harness.clock.set(BASE + 1_000);
+    let before = harness
+        .store
+        .query_one(
+            "SELECT updated_at FROM attempts WHERE id = ?1",
+            &[SqlValue::Text(id.clone())],
+        )
+        .await
+        .expect("read updated_at")
+        .and_then(|row| row.text("updated_at").map(str::to_owned));
     let (status, headers, body) = post_json(
         &harness.app,
         &format!("/api/attempts/{id}/heartbeat"),
@@ -473,6 +482,17 @@ async fn heartbeat_reports_remaining_time_and_a_server_timing_header() {
     assert_eq!(body["attempt"]["status"], "active");
     assert_eq!(body["attempt"]["deadline"], BASE + 60_000);
     assert_eq!(body["attempt"]["remainingSeconds"], 59);
+
+    let after = harness
+        .store
+        .query_one(
+            "SELECT updated_at FROM attempts WHERE id = ?1",
+            &[SqlValue::Text(id.clone())],
+        )
+        .await
+        .expect("read updated_at")
+        .and_then(|row| row.text("updated_at").map(str::to_owned));
+    assert_eq!(before, after, "an unchanged heartbeat must not write");
 }
 
 #[tokio::test]

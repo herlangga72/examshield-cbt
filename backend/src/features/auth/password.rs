@@ -14,6 +14,7 @@ use argon2::{
     password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
     Argon2, Params,
 };
+use tokio::sync::Semaphore;
 
 use crate::auth::{AccountDirectory, AuthError, SessionUser};
 
@@ -45,6 +46,34 @@ const MAX_LEGACY_MEMORY_KIB: u32 = 262_144; // 256 MiB
 const MAX_LEGACY_ITERATIONS: u32 = 64;
 /// Highest parallelism accepted from a stored hash.
 const MAX_LEGACY_PARALLELISM: u32 = 8;
+
+/// Maximum concurrent Argon2id operations in one process.
+///
+/// Each verification allocates about 19 MiB. A Cloud Run instance at the
+/// configured memory limit would be killed if every request hashed at once, so
+/// password work is bounded independently of the request concurrency limit.
+pub const MAX_CONCURRENT_PASSWORD_HASHES: usize = 8;
+
+static PASSWORD_HASH_PERMITS: Semaphore = Semaphore::const_new(MAX_CONCURRENT_PASSWORD_HASHES);
+
+/// Runs an Argon2 operation on the blocking pool while holding one of the
+/// bounded password-work permits.
+///
+/// The permit is acquired before a blocking thread is scheduled, so queued
+/// logins do not reserve memory they cannot use yet.
+pub async fn bounded_blocking<F, T>(work: F) -> Result<T, tokio::task::JoinError>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    let permit = PASSWORD_HASH_PERMITS
+        .acquire()
+        .await
+        .expect("password hash semaphore is never closed");
+    let result = tokio::task::spawn_blocking(work).await;
+    drop(permit);
+    result
+}
 
 /// Valid Argon2id hash of an unknown password. Verifying against it keeps
 /// unknown/inactive login attempts as expensive as real ones.
@@ -315,5 +344,40 @@ mod tests {
         assert_eq!(validate_new_password("12345678"), Ok(()));
         let exactly_max = "x".repeat(MAX_PASSWORD_BYTES);
         assert_eq!(validate_new_password(&exactly_max), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn bounded_blocking_never_exceeds_the_permit_count() {
+        use std::{
+            sync::{
+                atomic::{AtomicUsize, Ordering},
+                Arc,
+            },
+            time::Duration,
+        };
+
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let mut tasks = Vec::new();
+        for _ in 0..(MAX_CONCURRENT_PASSWORD_HASHES * 2) {
+            let active = Arc::clone(&active);
+            let peak = Arc::clone(&peak);
+            tasks.push(tokio::spawn(async move {
+                bounded_blocking(move || {
+                    let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(now, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(20));
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    1_usize
+                })
+                .await
+                .expect("blocking task joins")
+            }));
+        }
+
+        for task in tasks {
+            assert_eq!(task.await.expect("task joins"), 1);
+        }
+        assert!(peak.load(Ordering::SeqCst) <= MAX_CONCURRENT_PASSWORD_HASHES);
     }
 }

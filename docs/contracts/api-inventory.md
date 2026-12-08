@@ -252,6 +252,10 @@ Device-bound student. Rate limit 120 per minute per address and attempt ID.
 - Client status fields: `id,status,deadline,remainingSeconds,violations,strikes,unlockCount,
   extensionCount,endedAt,exitReason`.
 - Heartbeats on finished attempts return 200 with `status:"finished"`.
+- An unchanged heartbeat performs no write. The attempt snapshot is served from a 10-second
+  in-process cache after the first read, so `Server-Timing` stays in the sub-millisecond range for
+  the handler. Same-instance writes invalidate the entry immediately; a write served by another
+  instance becomes visible within the 10-second TTL.
 
 ### POST `/api/attempts/:id/resume`
 

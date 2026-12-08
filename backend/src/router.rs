@@ -44,6 +44,7 @@ use crate::{
         AccountRepository,
     },
     attempts::{
+        cache::AttemptCache,
         student_handlers::{student_routes, StudentState},
         teacher_handlers::{SignedSessionTeacherAuth, SystemClock, TeacherApi},
     },
@@ -329,6 +330,7 @@ impl Services {
         let settings_auth =
             SettingsSessionAuth::new(signer.clone(), Arc::clone(&directory), unix_now_ms);
         let policy_cache = PolicyCache::new();
+        let attempt_cache = AttemptCache::new();
         let settings_router = SettingsApi::from_store(store.clone(), settings_auth, csrf.clone())
             .with_policy(policy_cache.clone())
             .api_router();
@@ -358,6 +360,7 @@ impl Services {
 
         let student_state = StudentState::new(store.clone())
             .with_policy(policy_cache.clone())
+            .with_attempt_cache(attempt_cache.clone())
             .with_exit_pin(exit_pin)
             .with_global_form_url(config.google_form_url.clone())
             .with_optional_webhook_dispatcher(webhook_dispatcher.clone());
@@ -369,6 +372,7 @@ impl Services {
             SignedSessionTeacherAuth::new(signer.clone(), Arc::clone(&directory), unix_now_ms);
         let teacher_router = TeacherApi::new(store.clone(), teacher_auth, csrf.clone())
             .with_policy(policy_cache.clone())
+            .with_attempt_cache(attempt_cache)
             .with_optional_webhook_dispatcher(webhook_dispatcher)
             .router();
 

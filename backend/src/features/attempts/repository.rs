@@ -37,6 +37,7 @@
 
 use rand_core::{OsRng, RngCore};
 
+use super::cache::AttemptCache;
 use super::lifecycle::{
     self, AttemptError, AttemptEvent, EndResult, ExtendResult, HeartbeatResult, ResumeResult,
     StartResult, UnlockResult, ViolationResult,
@@ -126,6 +127,7 @@ impl std::error::Error for AttemptRepositoryError {}
 pub struct AttemptRepository {
     store: Store,
     policy: PolicyCache,
+    cache: AttemptCache,
 }
 
 impl AttemptRepository {
@@ -133,12 +135,19 @@ impl AttemptRepository {
         Self {
             store,
             policy: PolicyCache::new(),
+            cache: AttemptCache::new(),
         }
     }
 
     /// Shares the process policy cache with this repository.
     pub fn with_policy(mut self, policy: PolicyCache) -> Self {
         self.policy = policy;
+        self
+    }
+
+    /// Shares the process heartbeat snapshot cache.
+    pub fn with_attempt_cache(mut self, cache: AttemptCache) -> Self {
+        self.cache = cache;
         self
     }
 
@@ -202,6 +211,9 @@ impl AttemptRepository {
                     return Err(error);
                 }
             };
+            if let Some(existing) = existing.as_ref() {
+                self.cache.invalidate(&existing.id).await;
+            }
 
             let outcome =
                 lifecycle::start_attempt_with_policy(existing.as_ref(), request.clone(), &policy);
@@ -261,6 +273,7 @@ impl AttemptRepository {
                     if let Err(error) = transaction.commit().await {
                         return Err(error.into());
                     }
+                    self.cache.store(&result.attempt).await;
                     return Ok(result);
                 }
                 Err(error) => {
@@ -328,6 +341,26 @@ impl AttemptRepository {
         client_id: &str,
         now: i64,
     ) -> Result<HeartbeatResult, AttemptRepositoryError> {
+        if let Some(attempt) = self.cache.heartbeat(id, client_id, now).await {
+            return Ok(HeartbeatResult {
+                attempt,
+                events: Vec::new(),
+            });
+        }
+
+        // Heartbeats are the hottest write path: every student polls this while
+        // the exam is active. A plain read avoids an immediate transaction and
+        // a no-op row update for the common case where nothing changed.
+        let current = self.get(id).await?;
+        let result = lifecycle::heartbeat_attempt(current.as_ref(), client_id, now)
+            .map_err(AttemptRepositoryError::Domain)?;
+        if result.events.is_empty() {
+            self.cache.store(&result.attempt).await;
+            return Ok(result);
+        }
+
+        // Only deadline expiry mutates state, so it keeps the guarded
+        // transaction that persists the status and writes one audit event.
         self.run_transition(id, |current, _policy| {
             lifecycle::heartbeat_attempt(current, client_id, now)
                 .map(|result| (result.clone(), result.attempt, result.events))
@@ -483,6 +516,7 @@ impl AttemptRepository {
         next: &Attempt,
         events: &[AttemptEvent],
     ) -> Result<bool, AttemptRepositoryError> {
+        self.cache.invalidate(&expected.id).await;
         let transaction = self.store.begin(TransactionMode::Immediate).await?;
         let result = async {
             let updated = update_attempt_guarded(&transaction, expected, next).await?;
@@ -521,6 +555,7 @@ impl AttemptRepository {
             &SupervisionPolicy,
         ) -> Result<(T, Attempt, Vec<AttemptEvent>), AttemptError>,
     {
+        self.cache.invalidate(id).await;
         let policy = self.policy.get(&self.store).await;
         for _ in 0..MAX_TRANSITION_RETRIES {
             let transaction = self.store.begin(TransactionMode::Immediate).await?;

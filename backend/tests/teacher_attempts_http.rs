@@ -34,6 +34,9 @@ pub mod storage {
 }
 
 pub mod attempts {
+    pub mod cache {
+        pub use examshield_backend::attempts::cache::*;
+    }
     pub mod lifecycle {
         pub use examshield_backend::attempts::lifecycle::*;
     }
