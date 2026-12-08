@@ -22,7 +22,8 @@ GitHub Actions runs on pushes to `master`, pull requests, and manual dispatches.
 
 - `prepare` builds the container image once. On `master`/dispatch it also pushes that image under one SHA tag plus `latest`; on pull requests it builds without pushing. Docker layers are cached with the GitHub Actions cache, so later builds reuse previous layers.
 - `frontend` runs unit tests, Firestore migration tests, type checks, and builds the static SPA. The SPA build is uploaded once and reused by E2E and the deploy job.
-- `migrations` and `rust` run schema, formatting, lint, and test checks. Both restore the shared Cargo cache (`Swatinem/rust-cache`) instead of downloading crates again.
+- `rust` is a two-shard matrix. Each shard reuses the shared Cargo dependency cache, re-links the workspace crate, and runs half the tests on its own runner, so the suite finishes in roughly half the time.
+- `migrations`, `e2e`, and `lint` start immediately and run concurrently with the Rust shards. Everything shares one Cargo cache key, so crates are normally downloaded once.
 - `e2e` restores the SPA artifact and cached Playwright browsers and runs the isolated local suite.
 - `deploy` waits for all checks plus `prepare`, then runs `migrate` from the prepared image and points Cloud Run at the same image. It never recompiles Rust or rebuilds the container image.
 
