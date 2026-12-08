@@ -35,7 +35,7 @@ test('CI/CD keeps least-privilege permissions and deploys only on master via key
 
 	assert.match(workflow, /^\s{2}prepare:\s*$/m);
 	assert.match(workflow, /^\s{2}deploy:\s*$/m);
-	assert.match(workflow, /^\s{4}needs:\s*\[prepare,\s*frontend,\s*migrations,\s*rust,\s*e2e\]\s*$/m);
+	assert.match(workflow, /^\s{4}needs:\s*\[prepare,\s*frontend,\s*migrations,\s*rust,\s*e2e,\s*lint\]\s*$/m);
 	assert.match(
 		workflow,
 		/if:\s*\(github\.event_name == 'push' && github\.ref == 'refs\/heads\/master'\)/
@@ -49,7 +49,7 @@ test('CI/CD keeps least-privilege permissions and deploys only on master via key
 test('CI covers frontend, migrations, Rust, and local E2E checks', () => {
 	const workflow = read('.github/workflows/ci.yml');
 
-	for (const job of ['prepare:', 'frontend:', 'migrations:', 'rust:', 'e2e:']) {
+	for (const job of ['prepare:', 'frontend:', 'migrations:', 'rust-build:', 'rust:', 'e2e:', 'lint:']) {
 		assert.match(workflow, new RegExp(`^\\s{2}${job}`, 'm'), `missing ${job} job`);
 	}
 
@@ -60,7 +60,8 @@ test('CI covers frontend, migrations, Rust, and local E2E checks', () => {
 		'npm run build',
 		'cargo fmt --all --check',
 		'cargo clippy --locked --all-targets --features test-local -- -D warnings',
-		'cargo nextest run --locked --features test-local',
+		'cargo test --locked --features test-local',
+		'cargo test --locked --features test-local --no-run',
 		'cargo test --locked --features test-local --test migrations',
 		'node tests/e2e/run-local.mjs --skip-build'
 	]) {

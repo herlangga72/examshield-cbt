@@ -8,11 +8,11 @@ name: CI/CD
 #               Docker layer cache. Deploy reuses that image instead of
 #               rebuilding it.
 #   frontend -> unit tests, type checks, and the SPA build artifact.
-#   rust     -> formatting, lint, and the full test build. It saves the Cargo
-#               cache once; migrations and e2e restore it instead of rebuilding.
-#   migrations -> schema and migration tests, reusing the Rust build cache.
-#   e2e      -> Playwright against the Rust API, reusing the SPA artifact and
-#               the cached backend build.
+#   rust-build -> compiles every Rust test binary once and saves the shared
+#               Cargo cache. Nothing else compiles.
+#   rust-test, migrations, e2e -> run in parallel after rust-build, all
+#               restoring that cache instead of rebuilding or downloading.
+#   lint     -> formatting and clippy, independent of the test fan-out.
 #   deploy   -> runs migrations from the prepared image, then deploys it.
 #
 # Every heavy download is cached: npm (setup-node), Cargo (rust-cache),
@@ -112,13 +112,16 @@ jobs:
           path: frontend/build
           retention-days: 1
 
-  migrations:
-    name: SQL migrations
+  # Compiles every Rust test binary once and publishes the Cargo cache. The
+  # test jobs below only execute prebuilt binaries, so they can run at the
+  # same time instead of queueing behind the full test suite.
+  rust-build:
+    name: Rust build
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    # Depends on the Rust job so the compiled dependency graph is already in
-    # the shared Cargo cache and crate downloads are not repeated.
-    needs: [rust]
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -127,9 +130,26 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: backend -> target
-          # Drop the per-job suffix so migrations and e2e restore the exact
-          # cache saved by the rust job instead of downloading crates again.
           add-job-id-key: false
+      - name: Install sqlite3 and libclang
+        run: sudo apt-get update && sudo apt-get install -y sqlite3 libclang-dev
+      - run: cargo test --locked --features test-local --no-run
+
+  migrations:
+    name: SQL migrations
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [rust-build]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.94.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend -> target
+          add-job-id-key: false
+          save-if: false
       - name: Install sqlite3 and libclang
         run: sudo apt-get update && sudo apt-get install -y sqlite3 libclang-dev
       - run: bash backend/migrations/tests/schema_test.sh
@@ -137,10 +157,10 @@ jobs:
         working-directory: backend
         run: cargo test --locked --features test-local --test migrations
 
-  rust:
-    name: Rust backend
+  lint:
+    name: Rust format and clippy
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: backend
@@ -153,21 +173,41 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: backend -> target
-          # Drop the per-job suffix so migrations and e2e restore the exact
-          # cache saved by the rust job instead of downloading crates again.
           add-job-id-key: false
+          # Restore the shared cache but never overwrite the build job's copy.
+          save-if: false
       - name: Install libclang
         run: sudo apt-get update && sudo apt-get install -y libclang-dev
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --all-targets --features test-local -- -D warnings
-      - uses: taiki-e/install-action@nextest
-      - run: cargo nextest run --locked --features test-local
+
+  rust:
+    name: Rust backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [rust-build]
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.94.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend -> target
+          add-job-id-key: false
+          save-if: false
+      - name: Install libclang
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev
+      - run: cargo test --locked --features test-local
 
   e2e:
     name: Local Playwright E2E
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: [frontend, rust]
+    needs: [frontend, rust-build]
     defaults:
       run:
         working-directory: frontend
@@ -184,9 +224,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: backend -> target
-          # Drop the per-job suffix so migrations and e2e restore the exact
-          # cache saved by the rust job instead of downloading crates again.
           add-job-id-key: false
+          save-if: false
       - name: Install libclang
         run: sudo apt-get update && sudo apt-get install -y libclang-dev
       - run: npm ci
@@ -209,7 +248,7 @@ jobs:
     name: Deploy to GCP
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    needs: [prepare, frontend, migrations, rust, e2e]
+    needs: [prepare, frontend, migrations, rust, e2e, lint]
     if: (github.event_name == 'push' && github.ref == 'refs/heads/master') || github.event_name == 'workflow_dispatch'
     permissions:
       contents: read
