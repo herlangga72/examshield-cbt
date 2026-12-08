@@ -447,10 +447,12 @@ async fn authenticate(
     };
 
     let now_ms = state.clock.now_ms();
-    if state
-        .login_cache
-        .verify(&account.id, account.session_version, supplied_password, now_ms)
-    {
+    if state.login_cache.verify(
+        &account.id,
+        account.session_version,
+        supplied_password,
+        now_ms,
+    ) {
         return Ok(Authentication::Verified {
             account,
             password_upgrade: None,
@@ -477,9 +479,12 @@ async fn authenticate(
         return Err(());
     }
 
-    state
-        .login_cache
-        .insert(&account.id, account.session_version, supplied_password, now_ms);
+    state.login_cache.insert(
+        &account.id,
+        account.session_version,
+        supplied_password,
+        now_ms,
+    );
 
     Ok(Authentication::Verified {
         account,

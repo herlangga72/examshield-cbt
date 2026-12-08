@@ -358,6 +358,9 @@
 					resumeFromLockdown();
 					showNotice('Guru telah membuka kunci layar. Ujian dilanjutkan.', 'info');
 				}
+			} else if (payload.attempt.locked && phase !== SESSION_PHASE.LOCKED) {
+				phase = SESSION_PHASE.LOCKED;
+				showNotice('Layar dikunci oleh pengawas.', 'warn');
 			}
 			const latestExtensions = Number(payload.attempt.extensionCount) || 0;
 			if (latestExtensions > extensionCount) {

@@ -254,6 +254,8 @@ pub struct ClientAttempt {
     pub strikes: u32,
     pub unlock_count: u32,
     pub extension_count: u32,
+    #[serde(default)]
+    pub locked: bool,
     pub ended_at: Option<i64>,
     pub exit_reason: Option<String>,
 }
@@ -274,6 +276,7 @@ impl ClientAttempt {
             strikes: attempt.strikes,
             unlock_count: attempt.unlock_count,
             extension_count: attempt.extension_count,
+            locked: is_locked(attempt),
             ended_at: attempt.ended_at,
             exit_reason: attempt.exit_reason.clone(),
         }
@@ -292,6 +295,8 @@ pub struct ClientStatus {
     pub strikes: u32,
     pub unlock_count: u32,
     pub extension_count: u32,
+    #[serde(default)]
+    pub locked: bool,
     pub ended_at: Option<i64>,
     pub exit_reason: Option<String>,
 }
@@ -307,6 +312,7 @@ impl ClientStatus {
             strikes: attempt.strikes,
             unlock_count: attempt.unlock_count,
             extension_count: attempt.extension_count,
+            locked: is_locked(attempt),
             ended_at: attempt.ended_at,
             exit_reason: attempt.exit_reason.clone(),
         }
