@@ -179,6 +179,13 @@ async fn policy_defaults_and_updates_persist_without_touching_urls() {
 async fn repository_rejects_invalid_policy_without_writing() {
     let (_dir, _path, store) = fixture().await;
     let repository = SettingsRepository::new(store);
+    // Seed the singleton row so `updated_at` is a persisted value. For a
+    // missing row `get()` returns a fresh wall-clock timestamp, which would
+    // make comparing two reads flaky even though nothing was written.
+    repository
+        .update_policy(SupervisionPolicy::default())
+        .await
+        .expect("seed policy");
     let before = repository.get().await.expect("read settings");
 
     for policy in [
