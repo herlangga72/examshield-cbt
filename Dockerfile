@@ -66,6 +66,7 @@ RUN set -eu; \
 # ---------------------------------------------------------------------------
 FROM ${RUST_IMAGE} AS backend-build
 
+ENV RUSTFLAGS="-C target-cpu=x86-64-v3"
 WORKDIR /src
 
 # libsql-ffi builds SQLite through cmake and bindgen, so the builder needs a

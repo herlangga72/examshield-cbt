@@ -70,5 +70,6 @@ unsafe_code = "forbid"
 
 [profile.release]
 codegen-units = 1
-lto = "thin"
+lto = "fat"
+strip = "symbols"
 strip = "symbols"
