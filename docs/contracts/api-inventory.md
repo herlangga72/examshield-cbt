@@ -402,8 +402,10 @@ Superadmin only.
 - Removing the final active superadmin returns 409 `code:"last-superadmin"`.
 - DELETE cannot delete the current account: 403 `code:"self-protected"`.
 - Missing account returns 404 `code:"account-not-found"`.
-- Session revocation is resolved by reading the account and comparing the session version on every
-  request.
+- Session resolution verifies the HMAC, then reads the account and compares the session version.
+  Production keeps a successful account validation in an in-process cache for **2 hours** so a
+  typical exam does not perform one Turso lookup per request. Account mutations invalidate the
+  serving instance immediately; other Cloud Run instances converge when their cache entry expires.
 
 ## 8. Page-load shapes
 

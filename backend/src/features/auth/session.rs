@@ -8,7 +8,12 @@
 //! reloads the account and re-checks `active` and `session_version` on every
 //! authorized request, matching the legacy revocation behavior.
 
-use std::fmt;
+use std::{
+    collections::HashMap,
+    fmt,
+    sync::{Arc, RwLock},
+    time::{Duration, Instant},
+};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use hmac::{Hmac, Mac};
@@ -31,6 +36,14 @@ pub const MIN_SECRET_BYTES: usize = 32;
 
 /// Allowed clock skew for tokens issued slightly in the future.
 pub const FUTURE_SKEW_MS: i64 = 60_000;
+
+/// Default lifetime of a cached account validation in production.
+///
+/// The token itself still expires after [`SESSION_MAX_AGE_SECONDS`]; this cache
+/// only avoids reloading the account on every request during a typical exam.
+pub const SESSION_CACHE_TTL: Duration = Duration::from_secs(2 * 60 * 60);
+/// Hard cap on cached sessions per process.
+const MAX_CACHED_SESSIONS: usize = 10_000;
 
 const MAX_ACCOUNT_ID_BYTES: usize = 256;
 const MAX_USERNAME_BYTES: usize = 256;
@@ -59,6 +72,13 @@ pub struct SessionClaims {
 #[derive(Clone)]
 pub struct SessionSigner {
     mac: HmacSha256,
+    cache: Arc<RwLock<HashMap<(String, i64), CachedSession>>>,
+    cache_ttl: Duration,
+}
+
+struct CachedSession {
+    user: SessionUser,
+    verified_at: Instant,
 }
 
 impl fmt::Debug for SessionSigner {
@@ -84,7 +104,20 @@ impl SessionSigner {
         }
 
         let mac = HmacSha256::new_from_slice(bytes).map_err(|_| AuthError::SessionEncoding)?;
-        Ok(Self { mac })
+        Ok(Self {
+            mac,
+            cache: Arc::new(RwLock::new(HashMap::new())),
+            cache_ttl: Duration::ZERO,
+        })
+    }
+
+    /// Enables the short-lived account validation cache.
+    ///
+    /// The production router sets this to [`SESSION_CACHE_TTL`]. Tests and
+    /// callers that require immediate revocation leave it disabled.
+    pub fn with_session_cache_ttl(mut self, ttl: Duration) -> Self {
+        self.cache_ttl = ttl;
+        self
     }
 
     /// Issues a token for an account at the supplied Unix millisecond time.
@@ -167,6 +200,10 @@ impl SessionSigner {
             return Ok(None);
         };
 
+        if let Some(user) = self.cached_session(&claims.id, claims.session_version) {
+            return Ok(Some(user));
+        }
+
         let account = directory
             .find_by_id(&claims.id)
             .map_err(|_| AuthError::DirectoryUnavailable)?;
@@ -175,10 +212,25 @@ impl SessionSigner {
             return Ok(None);
         };
         if !account.active || account.session_version != claims.session_version {
+            self.invalidate_account(&claims.id);
             return Ok(None);
         }
 
-        Ok(Some(account.into_session_user()))
+        let user = account.into_session_user();
+        self.remember_session(&claims.id, claims.session_version, &user);
+        Ok(Some(user))
+    }
+
+    /// Drops every cached validation for one account.
+    ///
+    /// Account mutations call this on the instance that served the write.
+    /// Other instances converge when their two-hour cache entry expires.
+    pub fn invalidate_account(&self, account_id: &str) {
+        if self.cache_ttl.is_zero() {
+            return;
+        }
+        let mut cache = self.cache.write().expect("session cache lock poisoned");
+        cache.retain(|(id, _), _| id != account_id);
     }
 
     /// Convenience for HTTP layers: extracts `__session` from a Cookie header.
@@ -202,12 +254,57 @@ impl SessionSigner {
         mac.update(payload);
         URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
     }
+
+    pub(crate) fn cached_session(
+        &self,
+        account_id: &str,
+        session_version: i64,
+    ) -> Option<SessionUser> {
+        if self.cache_ttl.is_zero() {
+            return None;
+        }
+        let cache = self.cache.read().expect("session cache lock poisoned");
+        let entry = cache.get(&(account_id.to_owned(), session_version))?;
+        if entry.verified_at.elapsed() >= self.cache_ttl {
+            return None;
+        }
+        Some(entry.user.clone())
+    }
+
+    pub(crate) fn remember_session(
+        &self,
+        account_id: &str,
+        session_version: i64,
+        user: &SessionUser,
+    ) {
+        if self.cache_ttl.is_zero() {
+            return;
+        }
+        let mut cache = self.cache.write().expect("session cache lock poisoned");
+        if cache.len() >= MAX_CACHED_SESSIONS {
+            cache.retain(|_, entry| entry.verified_at.elapsed() < self.cache_ttl);
+            if cache.len() >= MAX_CACHED_SESSIONS {
+                cache.clear();
+            }
+        }
+        cache.insert(
+            (account_id.to_owned(), session_version),
+            CachedSession {
+                user: user.clone(),
+                verified_at: Instant::now(),
+            },
+        );
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::auth::Role;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    };
 
     fn account() -> AccountRecord {
         AccountRecord {
@@ -223,6 +320,38 @@ mod tests {
 
     fn signer() -> SessionSigner {
         SessionSigner::new(SecretString::new("0123456789abcdef0123456789abcdef")).expect("secret")
+    }
+
+    struct CountingDirectory {
+        account: Mutex<AccountRecord>,
+        lookups: AtomicUsize,
+    }
+
+    impl CountingDirectory {
+        fn new(account: AccountRecord) -> Self {
+            Self {
+                account: Mutex::new(account),
+                lookups: AtomicUsize::new(0),
+            }
+        }
+
+        fn set_active(&self, active: bool) {
+            self.account.lock().expect("account lock").active = active;
+        }
+    }
+
+    impl AccountDirectory for CountingDirectory {
+        type Error = &'static str;
+
+        fn find_by_username(&self, _username: &str) -> Result<Option<AccountRecord>, Self::Error> {
+            Ok(None)
+        }
+
+        fn find_by_id(&self, id: &str) -> Result<Option<AccountRecord>, Self::Error> {
+            self.lookups.fetch_add(1, Ordering::SeqCst);
+            let account = self.account.lock().expect("account lock").clone();
+            Ok((account.id == id).then_some(account))
+        }
     }
 
     #[test]
@@ -244,5 +373,59 @@ mod tests {
         let second = signer.sign(&account(), 1_000).expect("sign");
         assert_eq!(first, second);
         assert!(!first.contains("guru"));
+    }
+
+    #[test]
+    fn configured_cache_skips_reload_until_invalidated() {
+        let signer = signer().with_session_cache_ttl(Duration::from_secs(7_200));
+        let token = signer.sign(&account(), 1_000).expect("sign");
+        let directory = CountingDirectory::new(account());
+
+        let first = signer
+            .resolve_session(&token, 1_001, &directory)
+            .expect("resolve")
+            .expect("session");
+        assert_eq!(first.id, "acct-1");
+        assert_eq!(directory.lookups.load(Ordering::SeqCst), 1);
+
+        directory.set_active(false);
+        let cached = signer
+            .resolve_session(&token, 1_002, &directory)
+            .expect("resolve")
+            .expect("cached session");
+        assert_eq!(cached.id, "acct-1");
+        assert_eq!(
+            directory.lookups.load(Ordering::SeqCst),
+            1,
+            "a cache hit must not reload the account"
+        );
+
+        signer.invalidate_account("acct-1");
+        assert!(
+            signer
+                .resolve_session(&token, 1_003, &directory)
+                .expect("resolve")
+                .is_none(),
+            "invalidation makes the disabled account fail closed"
+        );
+        assert_eq!(directory.lookups.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn zero_ttl_keeps_revocation_immediate() {
+        let signer = signer();
+        let token = signer.sign(&account(), 1_000).expect("sign");
+        let directory = CountingDirectory::new(account());
+
+        signer
+            .resolve_session(&token, 1_001, &directory)
+            .expect("resolve")
+            .expect("session");
+        directory.set_active(false);
+        assert!(signer
+            .resolve_session(&token, 1_002, &directory)
+            .expect("resolve")
+            .is_none());
+        assert_eq!(directory.lookups.load(Ordering::SeqCst), 2);
     }
 }

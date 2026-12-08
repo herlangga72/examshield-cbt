@@ -131,6 +131,9 @@ pub type AuthFuture<'a> =
 /// `require_superadmin`.
 pub trait AccountsAuth: Send + Sync {
     fn resolve_actor<'a>(&'a self, headers: &'a HeaderMap) -> AuthFuture<'a>;
+
+    /// Drops a cached account validation after a local mutation.
+    fn invalidate_account(&self, _account_id: &str) {}
 }
 
 /// Fail-closed default: every caller is anonymous.
@@ -145,10 +148,11 @@ impl AccountsAuth for DenyAllAuth {
 
 /// Production adapter for the signed `__session` cookie.
 ///
-/// The signer verifies the HMAC and expiry, then the repository is reloaded so
-/// `active` and `session_version` are rechecked on every request. Missing,
-/// malformed, expired or tampered cookies are anonymous; a repository failure
-/// is reported as [`AuthBackendError`] so the handler fails closed.
+/// The signer verifies the HMAC and expiry, then resolves the account through
+/// the process session cache. A miss reloads the repository so `active` and
+/// `session_version` are rechecked. Missing, malformed, expired or tampered
+/// cookies are anonymous; a repository failure is reported as
+/// [`AuthBackendError`] so the handler fails closed.
 pub struct RepositorySessionAuth {
     repository: AccountRepository,
     signer: SessionSigner,
@@ -198,6 +202,12 @@ impl AccountsAuth for RepositorySessionAuth {
             let Some(claims) = self.signer.verify(token, (self.now_ms)()) else {
                 return Ok(None);
             };
+            if let Some(user) = self
+                .signer
+                .cached_session(&claims.id, claims.session_version)
+            {
+                return Ok(Some(user));
+            }
 
             let account = self
                 .repository
@@ -209,11 +219,21 @@ impl AccountsAuth for RepositorySessionAuth {
                 Some(account)
                     if account.active && account.session_version == claims.session_version =>
                 {
-                    Ok(Some(account.into_session_user()))
+                    let user = account.into_session_user();
+                    self.signer
+                        .remember_session(&claims.id, claims.session_version, &user);
+                    Ok(Some(user))
                 }
-                _ => Ok(None),
+                _ => {
+                    self.signer.invalidate_account(&claims.id);
+                    Ok(None)
+                }
             }
         })
+    }
+
+    fn invalidate_account(&self, account_id: &str) {
+        self.signer.invalidate_account(account_id);
     }
 }
 
@@ -373,7 +393,10 @@ async fn update(
     };
 
     match state.repository.update(&id, patch, &actor.id).await {
-        Ok(account) => Json(json!({ "account": account })).into_response(),
+        Ok(account) => {
+            state.auth.invalidate_account(&id);
+            Json(json!({ "account": account })).into_response()
+        }
         Err(error) => account_error(error),
     }
 }
@@ -394,7 +417,10 @@ async fn remove(
     };
 
     match state.repository.delete(&id, &actor.id).await {
-        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Ok(()) => {
+            state.auth.invalidate_account(&id);
+            Json(json!({ "ok": true })).into_response()
+        }
         Err(error) => account_error(error),
     }
 }

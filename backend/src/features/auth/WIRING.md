@@ -107,6 +107,9 @@ its handler. Protected handlers then call `guards::require_teacher` /
   send `Origin` or be handled by a separately reviewed policy.
 - HSTS/CSP and trusted-client-address handling remain router/infrastructure
   work.
+- Production caches a successful account validation for two hours per Cloud Run
+  instance. A mutation invalidates the instance that served it; another instance
+  can keep accepting the old session until its cache entry expires.
 - Timing equalization is best-effort (dummy Argon2id path plus constant-time
   HMAC comparison); the tests prove the dummy path executes, not statistical
   indistinguishability.

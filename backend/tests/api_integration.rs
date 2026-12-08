@@ -62,6 +62,7 @@ fn now_ms() -> i64 {
 struct Harness {
     _dir: TempDir,
     store: Store,
+    state: AppState,
     app: Router,
 }
 
@@ -97,11 +98,12 @@ async fn harness_with_config(mut config: Config) -> Harness {
     config.static_dir = static_dir;
     let state = AppState::with_services(config, Readiness::ready(), store.clone())
         .expect("build integrated state");
-    let app = examshield_backend::build_router(state);
+    let app = examshield_backend::build_router(state.clone());
 
     Harness {
         _dir: dir,
         store,
+        state,
         app,
     }
 }
@@ -125,6 +127,7 @@ impl Harness {
             )
             .await
             .expect("update active");
+        self.invalidate(username).await;
     }
 
     async fn bump_session_version(&self, username: &str) {
@@ -135,6 +138,21 @@ impl Harness {
             )
             .await
             .expect("bump session version");
+        self.invalidate(username).await;
+    }
+
+    async fn invalidate(&self, username: &str) {
+        let id = self
+            .store
+            .query_one(
+                "SELECT id FROM accounts WHERE username = ?1",
+                &[SqlValue::Text(username.to_owned())],
+            )
+            .await
+            .expect("read account id")
+            .and_then(|row| row.text("id").map(str::to_owned))
+            .expect("account id");
+        self.state.invalidate_session_account(&id);
     }
 
     async fn exam_count(&self) -> i64 {

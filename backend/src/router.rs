@@ -52,7 +52,7 @@ use crate::{
         cookie,
         csrf::{CsrfError, CsrfPolicy},
         handlers::AuthState,
-        session::SessionSigner,
+        session::{SessionSigner, SESSION_CACHE_TTL},
         AccountDirectory, AccountRecord, AuthConfig, AuthError,
     },
     config::Config,
@@ -248,6 +248,16 @@ impl AppState {
             services: Some(Arc::new(services)),
         })
     }
+
+    /// Drops a cached account session on this instance.
+    ///
+    /// Used by account mutations and tests. Other instances converge when
+    /// their cache entry expires.
+    pub fn invalidate_session_account(&self, account_id: &str) {
+        if let Some(services) = self.services.as_ref() {
+            services.signer.invalidate_account(account_id);
+        }
+    }
 }
 
 /// Fail-closed state construction failure. No variant carries a secret.
@@ -275,6 +285,7 @@ impl std::error::Error for StateError {}
 /// Runtime services mounted under `/api`.
 struct Services {
     auth_state: AuthState,
+    signer: SessionSigner,
     exam_router: Router,
     account_router: Router,
     teacher_router: Router,
@@ -297,7 +308,9 @@ impl Services {
             config.allowed_origins.clone(),
         )
         .map_err(StateError::Auth)?;
-        let signer = SessionSigner::new(secret).map_err(StateError::Auth)?;
+        let signer = SessionSigner::new(secret)
+            .map_err(StateError::Auth)?
+            .with_session_cache_ttl(SESSION_CACHE_TTL);
         let csrf = auth_config
             .csrf_policy()
             .map_err(|_| StateError::Auth(AuthError::InvalidOriginPolicy))?;
@@ -389,13 +402,14 @@ impl Services {
 
         // Monitoring reads use the same signed-session authority and Store as
         // the teacher mutations, so revocation and data views stay consistent.
-        let monitoring_auth = SignedSessionTeacherAuth::new(signer, directory, unix_now_ms);
+        let monitoring_auth = SignedSessionTeacherAuth::new(signer.clone(), directory, unix_now_ms);
         let monitoring_router = MonitoringApi::new(store, monitoring_auth, Arc::new(SystemClock))
             .with_policy(policy_cache)
             .api_router();
 
         Ok(Self {
             auth_state,
+            signer,
             exam_router,
             account_router,
             teacher_router,
