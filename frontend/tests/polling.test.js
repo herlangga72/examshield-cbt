@@ -12,6 +12,10 @@ test('polling policy matches the accepted foreground and hidden intervals', () =
 	assert.ok(POLLING_POLICY.examHiddenMs >= 30000);
 	assert.equal(POLLING_POLICY.teacherActiveMs, 30000);
 	assert.ok(POLLING_POLICY.teacherHiddenMs >= 30000);
+	// The unlock code rotates on every unlock, so a locked student has to be
+	// followed closely enough that the panel never shows a spent code.
+	assert.ok(POLLING_POLICY.teacherLockedMs <= 5000);
+	assert.ok(POLLING_POLICY.teacherLockedMs < POLLING_POLICY.teacherActiveMs);
 	assert.equal(POLLING_POLICY.dashboardActiveMs, 30000);
 	assert.equal(POLLING_POLICY.dashboardHiddenMs, 60000);
 	assert.ok(POLLING_POLICY.maxBackoffMs >= POLLING_POLICY.dashboardHiddenMs);

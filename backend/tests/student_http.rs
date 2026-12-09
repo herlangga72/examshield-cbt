@@ -1207,3 +1207,73 @@ async fn concurrent_attempt_unlock_spends_the_code_only_once() {
     assert_eq!(stored.integer("unlock_count"), Some(1));
     assert_eq!(log_count(&harness.store, &id, "unlock").await, 1);
 }
+
+#[tokio::test]
+async fn a_second_lockdown_can_be_unlocked_with_the_rotated_code() {
+    let harness = harness().await;
+    seed_exam(&harness.store, EXAM, PIN, FORM_URL).await;
+    let id = start_attempt(&harness, CLIENT).await;
+    let first_code = stored_unlock_code(&harness.store, &id).await;
+    let violations_uri = format!("/api/attempts/{id}/violations");
+    let heartbeat_uri = format!("/api/attempts/{id}/heartbeat");
+
+    for (index, reason) in ["Membuka tab lain", "Keluar layar", "Mencoba menyalin"]
+        .into_iter()
+        .enumerate()
+    {
+        harness.clock.set(BASE + 1_000 + (index as i64) * 4_000);
+        let (status, _, body) = post_json(
+            &harness.app,
+            &violations_uri,
+            json!({"clientId": CLIENT, "reason": reason}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "body: {body}");
+    }
+    harness.clock.set(BASE + 20_000);
+    let (status, _, body) = post_json(
+        &harness.app,
+        &heartbeat_uri,
+        json!({"clientId": CLIENT}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["attempt"]["locked"], true, "first lockdown: {body}");
+
+    let (status, _, body) =
+        unlock_attempt(&harness.app, &id, CLIENT, &first_code, [10, 0, 1, 1]).await;
+    assert_eq!(status, StatusCode::OK, "first unlock: {body}");
+    assert_eq!(body["attempt"]["unlockCount"], 1);
+    assert_eq!(body["attempt"]["strikes"], 0);
+    let second_code = stored_unlock_code(&harness.store, &id).await;
+    assert_ne!(second_code, first_code);
+
+    for (index, reason) in ["Membuka tab lain", "Keluar layar", "Mencoba menyalin"]
+        .into_iter()
+        .enumerate()
+    {
+        harness.clock.set(BASE + 30_000 + (index as i64) * 4_000);
+        let (status, _, body) = post_json(
+            &harness.app,
+            &violations_uri,
+            json!({"clientId": CLIENT, "reason": reason}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "second round body: {body}");
+    }
+    harness.clock.set(BASE + 50_000);
+    let (status, _, body) = post_json(
+        &harness.app,
+        &heartbeat_uri,
+        json!({"clientId": CLIENT}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["attempt"]["locked"], true, "second lockdown: {body}");
+
+    let (status, _, body) =
+        unlock_attempt(&harness.app, &id, CLIENT, &second_code, [10, 0, 1, 1]).await;
+    assert_eq!(status, StatusCode::OK, "second unlock: {body}");
+    assert_eq!(body["attempt"]["unlockCount"], 2);
+    assert_eq!(body["attempt"]["strikes"], 0);
+}

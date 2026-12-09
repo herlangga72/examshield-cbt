@@ -259,6 +259,19 @@ export function createProctor(options) {
 		/** Called after a teacher unlock so the student is not re-locked instantly. */
 		resetStrikes() {
 			strikes = 0;
+		},
+
+		/**
+		 * Adopt the server's strike count.
+		 *
+		 * The server deduplicates an identical violation inside a short window,
+		 * so a double-fired client event must not leave the two counts apart.
+		 * Keeping them equal means the overlay and the teacher panel agree on
+		 * whether the student is locked.
+		 * @param {number} value
+		 */
+		syncStrikes(value) {
+			strikes = Math.max(0, Math.floor(Number(value) || 0));
 		}
 	};
 }

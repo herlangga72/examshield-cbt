@@ -395,8 +395,9 @@
 					showNotice('Guru telah membuka kunci layar. Ujian dilanjutkan.', 'info');
 				}
 			} else if (payload.attempt.locked && phase !== SESSION_PHASE.LOCKED) {
-				phase = SESSION_PHASE.LOCKED;
-				showNotice('Layar dikunci oleh pengawas.', 'warn');
+				// A server-side lock must suspend the proctor too, otherwise it keeps
+				// counting violations behind the overlay.
+				onLockdown('Layar dikunci oleh pengawas.');
 			}
 			const latestExtensions = Number(payload.attempt.extensionCount) || 0;
 			if (latestExtensions > extensionCount) {
@@ -660,6 +661,11 @@
 			.then(async (response) => {
 				const payload = await response.json().catch(() => ({}));
 				if (typeof payload.violations === 'number') violationCount = payload.violations;
+				// The server deduplicates a repeated reason, so adopt its strike count
+				// instead of trusting the local tally. Without this the overlay can
+				// lock on a strike the teacher panel never sees.
+				if (typeof payload.strikes === 'number') proctor?.syncStrikes(payload.strikes);
+				if (payload.shouldLock && phase === SESSION_PHASE.RUNNING) onLockdown(reason);
 				if (payload.expired || response.status === 409) {
 					showNotice('Sesi ujian sudah berakhir. Silakan keluar dengan PIN guru.', 'danger');
 				}

@@ -316,3 +316,36 @@ test('disarm and stop silence all detection', () => {
 
 	clock.restore();
 });
+
+test('syncStrikes adopts the server count and resetStrikes clears it', () => {
+	const { doc } = installDom();
+	const clock = installClock();
+	const { proctor, events } = createHarness();
+	proctor.arm();
+
+	hideFor(doc, clock, 2000);
+	hideFor(doc, clock, 2000);
+	assert.equal(pick(events, 'violation').at(-1)?.strikes, 2);
+
+	// The server deduplicated one event, so the local tally must follow it.
+	proctor.syncStrikes(1);
+	hideFor(doc, clock, 2000);
+	assert.equal(pick(events, 'violation').at(-1)?.strikes, 2);
+	assert.equal(pick(events, 'lockdown').length, 0);
+
+	// A negative or non-numeric value can never produce a free strike.
+	proctor.syncStrikes(-4);
+	hideFor(doc, clock, 2000);
+	assert.equal(pick(events, 'violation').at(-1)?.strikes, 1);
+
+	proctor.syncStrikes(3);
+	hideFor(doc, clock, 2000);
+	assert.equal(pick(events, 'lockdown').length, 1);
+
+	proctor.resetStrikes();
+	hideFor(doc, clock, 2000);
+	assert.equal(pick(events, 'violation').at(-1)?.strikes, 1);
+
+	proctor.stop();
+	clock.restore();
+});

@@ -89,6 +89,16 @@
 		return !isExpired(attempt) && Boolean(attempt.locked);
 	}
 
+	/**
+	 * A student page can lock itself on a strike the server deduplicated, so the
+	 * server may report `locked:false` while the overlay is up. Any student with
+	 * strikes still gets a release control, otherwise the overlay has no way out.
+	 * @param {any} attempt
+	 */
+	function canRelease(attempt) {
+		return !isExpired(attempt) && (Boolean(attempt.locked) || Number(attempt.strikes) > 0);
+	}
+
 	function pageHidden() {
 		return typeof document !== 'undefined' && document.visibilityState === 'hidden';
 	}
@@ -96,11 +106,17 @@
 	function schedulePoll() {
 		if (!mounted) return;
 		if (pollTimer !== null) clearTimeout(pollTimer);
+		// The unlock code rotates on every unlock, so a slow poll would leave the
+		// panel showing a code that no longer works. A student with strikes is one
+		// violation away from locking, so follow those closely too.
+		const urgent = attempts.some(
+			(attempt) => attempt.locked || Number(attempt.strikes) > 0
+		);
 		pollTimer = setTimeout(() => {
 			pollTimer = null;
 			void refresh();
 		}, nextPollDelay({
-			activeMs: POLLING_POLICY.teacherActiveMs,
+			activeMs: urgent ? POLLING_POLICY.teacherLockedMs : POLLING_POLICY.teacherActiveMs,
 			hiddenMs: POLLING_POLICY.teacherHiddenMs,
 			hidden: pageHidden(),
 			failures: pollFailures
@@ -479,25 +495,27 @@
 							</span>
 						{/if}
 					</div>
-					{#if isLocked(attempt)}
+					{#if canRelease(attempt)}
 						<div class="rounded-lg border border-rose-200 bg-rose-50 p-2.5 space-y-2">
 							<div class="flex items-start justify-between gap-2">
 								<div>
 									<p class="text-[10px] font-bold uppercase tracking-wide text-rose-600">
-										Kunci Layar Aktif
+										{isLocked(attempt) ? 'Kunci Layar Aktif' : 'Siswa Punya Strike'}
 									</p>
 									<p class="font-mono text-lg font-bold tracking-[0.25em] text-rose-800">
-										{attempt.unlockCode ?? '------'}
+										{isLocked(attempt) ? (attempt.unlockCode ?? '------') : '------'}
 									</p>
 								</div>
-								<button
-									onclick={() => refreshCode(attempt)}
-									disabled={busyId === attempt.id}
-									title="Ganti kode kunci"
-									class="min-h-11 min-w-11 rounded-lg bg-white border border-rose-200 text-rose-700 hover:bg-rose-100 text-xs font-semibold disabled:opacity-50"
-								>
-									<i class="fas fa-rotate"></i>
-								</button>
+								{#if isLocked(attempt)}
+									<button
+										onclick={() => refreshCode(attempt)}
+										disabled={busyId === attempt.id}
+										title="Ganti kode kunci"
+										class="min-h-11 min-w-11 rounded-lg bg-white border border-rose-200 text-rose-700 hover:bg-rose-100 text-xs font-semibold disabled:opacity-50"
+									>
+										<i class="fas fa-rotate"></i>
+									</button>
+								{/if}
 							</div>
 							<button
 								onclick={() => releaseLock(attempt)}
@@ -617,7 +635,7 @@
 							</td>
 							<td class="p-3 text-center">
 								<div class="flex items-center justify-center gap-1.5">
-									{#if isLocked(attempt)}
+									{#if canRelease(attempt)}
 										<button
 											onclick={() => releaseLock(attempt)}
 											disabled={busyId === attempt.id}
