@@ -107,6 +107,8 @@ retry cap.
 - Student heartbeat pauses while `heartbeatBusy` is true, preventing overlapping requests.
   Terminal responses (`409`, `404`, `403`, or `finished`) end the local session. Non-terminal
   failures increment the failure counter and feed backoff.
+- A dropped connection can leave the heartbeat waiting out a backoff step. The page also
+  listens for the browser `online` event and retries immediately with the failure counter reset.
 - Monitoring and dashboard pages: returning to visible resets failures and refreshes
   immediately. Hiding the page reschedules using the hidden base.
 - Reconnect after reload: the student page persists `{id, examId}` in `localStorage`, then
@@ -129,8 +131,10 @@ The countdown is deadline-based, not decrement-based.
 - Because the page recomputes from an absolute local deadline, a throttled `setInterval` while
   the phone is backgrounded does not accumulate drift. `visibilitychange` also triggers an
   immediate resync and heartbeat.
-- Each successful heartbeat returns fresh `deadline`/`remainingSeconds`; the client resets its
-  local deadline. Teacher extensions and expirations therefore replace the local target.
+- A heartbeat whose echoed state still matches (see the API inventory) returns an empty `204`;
+  the client keeps its local deadline and counters, so the common beat costs headers only. A
+  heartbeat that returns `200` carries fresh `deadline`/`remainingSeconds` and the client resets
+  its local deadline. Teacher extensions and expirations therefore replace the local target.
 - The server enforces the deadline independently. `effectiveStatus` reports an active attempt
   as `expired` when `deadline <= now`; `remainingSeconds` returns
   `max(0, ceil((deadline - now) / 1000))`; `heartbeatAttempt` conditionally transitions the
@@ -139,9 +143,25 @@ The countdown is deadline-based, not decrement-based.
 - Client wall-clock offset is not applied to the student countdown. The teacher dashboard and
   monitoring pages do compute `clockOffset = serverNow - Date.now()` for display countdowns.
 
+### Heartbeat delivery and resend
+
+- The 204/200 decision is recomputed from server state on every beat, so it is not a one-shot
+  notification. If a 200 body is lost in transit, the client still echoes the old state on the
+  next beat and the server sends the full body again. Repeated loss only delays the update by one
+  retry, never swallows it.
+- Every 10th beat the page sends only `{clientId}` (`FULL_RESYNC_BEATS` in
+  `src/lib/features/exams/heartbeat.js`). That forces a full body and re-anchors counters and
+  deadline even if a client somehow believed it was already current.
+- A 200 whose body is empty or unparsable is treated as "no data" and retried on the normal
+  schedule, not as a failure. It cannot silently mark the client as current because no field is
+  applied.
+- Non-terminal failures back off exponentially from the current base (8 s visible, 30 s hidden)
+  up to 60 s, with +/-20 percent jitter. A success, returning to visible, and the `online` event
+  all reset the counter to zero.
+
 Validation: `tests/exam-timer.test.js` proves a 30-minute deadline still reports 27:00 after a
 simulated two-minute background period. `tests/polling.test.js` proves jitter bounds, hidden
-interval selection, exponential backoff with a 30 s cap, and delta merge behavior.
+interval selection, exponential backoff with a 60 s cap, and delta merge behavior.
 
 ## 5. Target workload scenarios
 

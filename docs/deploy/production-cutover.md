@@ -227,12 +227,27 @@ The candidate starts with:
 |---|---|
 | `--min-instances` | `0` |
 | `--max-instances` | `5` |
-| `--concurrency` | `40` |
+| `--concurrency` | `80` |
 | `--cpu` | `1` |
 | `--memory` | `1Gi` |
 | `--timeout` | `60` |
 | `--cpu-throttling` | enabled, request-based billing |
 | `--ingress` | `all` because Hosting rewrites cannot attach OIDC |
+
+Measured on 7-9 December (`examshield-rust-candidate`, 1 vCPU / 1 GiB):
+CPU p95 stayed at 4.8 percent of one vCPU and memory p95 at 2-12 percent, with a
+683 MB startup peak. Requests peaked at 45,968 per hour. At that load the
+billable CPU time was 2,616 vCPU-seconds per hour, about 57 ms of instance time
+per request, which is dominated by the Turso round trip rather than CPU.
+Concurrency was therefore raised to 80 so an exam-start burst packs into fewer
+instances and cold starts.
+
+Cloud Run does not allow less than 1 vCPU together with concurrency above 1: a
+0.5 vCPU revision must set concurrency to 1, which would multiply instance time
+for a burst. Memory cannot drop to 512 MiB because the measured startup peak is
+683 MB. The remaining lever is request duration: the heartbeat snapshot cache
+and empty 204 keep the hot path off Turso and cut instance time per heartbeat
+from tens of milliseconds to a few.
 
 The 20-user and 150-user synthetic workload is the capacity evidence. Do not
 raise `--max-instances` without a measured reason and an approved budget. Never
@@ -547,7 +562,7 @@ gcloud run deploy "$SERVICE" \
   --allow-unauthenticated \
   --memory 1Gi \
   --cpu 1 \
-  --concurrency 40 \
+  --concurrency 80 \
   --min-instances 0 \
   --max-instances 5 \
   --timeout 60 \

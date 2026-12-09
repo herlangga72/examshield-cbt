@@ -61,13 +61,14 @@ role, expected status, expected response shape and expected headers.
 |---|---|---|---|---|
 | POST | `/api/login` | public | 200 `{ok,user}` and `__session` | 400, 401, 429 |
 | POST | `/api/logout` | public | 200 `{ok:true}` and cookie deletion | none |
+| GET | `/api/bootstrap` | public | 200 `{exams,policy}` | none |
 | GET | `/api/exams` | public or teacher | 200 `{exams}` | none |
 | POST | `/api/exams` | teacher | 201 teacher exam | 400, 401 |
 | DELETE | `/api/exams/:id` | teacher | 200 `{ok:true}` | 401, 404 |
 | POST | `/api/exams/:id/shuffle-pin` | teacher | 200 `{exam}` | 401, 404 |
 | POST | `/api/exams/:id/unlock` | public/student | 200 unlock payload | 400, 403, 404, 409, 429, 500 |
 | GET | `/api/attempts` | teacher | 200 monitoring payload | 401 |
-| POST | `/api/attempts/:id/heartbeat` | device-bound student | 200 `{ok,attempt,serverNow}` | 400, 403, 404, 429 |
+| POST | `/api/attempts/:id/heartbeat` | device-bound student | 200 `{ok,attempt,serverNow}` or 204 empty | 400, 403, 404, 429 |
 | POST | `/api/attempts/:id/resume` | device-bound student | 200 resume payload | 400, 403, 404, 409, 429 |
 | POST | `/api/attempts/:id/exit` | device-bound student + supervisor PIN | 200 `{ok:true}` | 400, 401, 404, 429 |
 | POST | `/api/attempts/:id/violations` | device-bound student | 200 counters | 400, 403, 404, 409, 429 |
@@ -247,15 +248,27 @@ Device-bound student. Rate limit 120 per minute per address and attempt ID.
 - Wrong device: 403 `code:"wrong-device"`.
 - If `now >= deadline` and status is active, the attempt becomes expired, `endedAt` is set,
   `exitReason` is `"Waktu ujian habis"`, and an expired audit entry is written.
-- Response `{ok:true,attempt:clientStatus,serverNow}`.
-- `Server-Timing: heartbeat;dur=<decimal>` is sent.
+- Response `{ok:true,attempt:clientStatus,serverNow}` whenever something the client renders changed.
+- `Server-Timing: heartbeat;dur=<decimal>` is sent with the 200 response.
+- The request may echo the fields the page already renders: `status`, `violations`, `unlockCount`,
+  `extensionCount`, `locked`, `remainingSeconds`. When all six match the stored status (counters
+  compare `>=` so a client ahead of the cache still counts as current, remaining time within 2 s),
+  the response is `204 No Content` with no body and no `Server-Timing`. The client keeps its local
+  deadline and counters. Any missing field, status change, new violation, unlock, extension,
+  lockdown or timer drift beyond 2 s returns the full 200 body.
+- Clients should force a periodic full resync (the SPA sends only `clientId` on every tenth beat)
+  so counters and the deadline are re-anchored even if an echoed state ever matched by mistake.
 - Client status fields: `id,status,deadline,remainingSeconds,violations,strikes,unlockCount,
   extensionCount,endedAt,exitReason`.
 - Heartbeats on finished attempts return 200 with `status:"finished"`.
-- An unchanged heartbeat performs no write. The attempt snapshot is served from a 10-second
+- An unchanged heartbeat performs no write and answers 204. The attempt snapshot is served from an
   in-process cache after the first read, so `Server-Timing` stays in the sub-millisecond range for
-  the handler. Same-instance writes invalidate the entry immediately; a write served by another
-  instance becomes visible within the 10-second TTL.
+  the handler. Every 10 seconds a background task reloads all attempts this instance served in the
+  last two minutes with a few batched `id IN (...)` reads (`src/features/attempts/snapshot.rs`),
+  so steady-state heartbeats cost one large query per 500 students instead of one query each.
+  Same-instance writes invalidate the entry immediately; a write served by another instance
+  becomes visible at the next refresh (at most 10 s), or after the 15 s TTL if the refresher is
+  not running.
 
 ### POST `/api/attempts/:id/resume`
 
