@@ -1231,12 +1231,8 @@ async fn a_second_lockdown_can_be_unlocked_with_the_rotated_code() {
         assert_eq!(status, StatusCode::OK, "body: {body}");
     }
     harness.clock.set(BASE + 20_000);
-    let (status, _, body) = post_json(
-        &harness.app,
-        &heartbeat_uri,
-        json!({"clientId": CLIENT}),
-    )
-    .await;
+    let (status, _, body) =
+        post_json(&harness.app, &heartbeat_uri, json!({"clientId": CLIENT})).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["attempt"]["locked"], true, "first lockdown: {body}");
 
@@ -1262,12 +1258,8 @@ async fn a_second_lockdown_can_be_unlocked_with_the_rotated_code() {
         assert_eq!(status, StatusCode::OK, "second round body: {body}");
     }
     harness.clock.set(BASE + 50_000);
-    let (status, _, body) = post_json(
-        &harness.app,
-        &heartbeat_uri,
-        json!({"clientId": CLIENT}),
-    )
-    .await;
+    let (status, _, body) =
+        post_json(&harness.app, &heartbeat_uri, json!({"clientId": CLIENT})).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["attempt"]["locked"], true, "second lockdown: {body}");
 
