@@ -99,6 +99,19 @@ hidden intervals not be clamped by the retry-backoff cap. This is a defect in th
 client, and it is why the accepted target policy separates normal hidden intervals from the
 retry cap.
 
+### 2.2 The monitoring panel follows locked students at 5 s
+
+The unlock code rotates server-side on every unlock, so the code shown in the panel is only
+valid until the next release. A 30 s monitoring interval could display a spent code for up to
+30 s after a second lockdown, which reads to the teacher as "the second lockdown cannot be
+unlocked".
+
+`POLLING_POLICY.teacherLockedMs` is 5,000 ms. The monitoring page switches to that base while
+any student on screen is locked or carries strikes, and returns to `teacherActiveMs`
+(30,000 ms) once the room is clean. The extra traffic is bounded by the number of locked
+students, not by class size: one locked student polls at 0.17 to 0.25 req/s instead of 0.028
+to 0.042 req/s, and only while the lock lasts.
+
 ## 3. Visibility and reconnect behavior
 
 - Student page: `visibilitychange` while hidden calls `scheduleHeartbeat()` using the hidden
