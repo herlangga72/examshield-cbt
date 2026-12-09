@@ -6,6 +6,7 @@
 //!
 //! | Method | Path | Access | Response |
 //! |---|---|---|---|
+//! | GET | `/api/bootstrap` | public | `{exams:[publicExam],policy}` |
 //! | GET | `/api/teacher/exams` | teacher | `{exams:[teacherExam],today}` |
 //! | GET | `/api/teacher/settings` | teacher | `{settings:{webhookUrl},policy}` |
 //! | GET | `/api/admin/bootstrap` | public | session user plus superadmin data |
@@ -54,7 +55,7 @@ use crate::{
         guards::{require_teacher, security_headers, AuthzError, CACHE_CONTROL_NO_STORE},
         SessionUser,
     },
-    exams::repository::{ExamRepository, TeacherExam},
+    exams::repository::{ExamRepository, PublicExam, TeacherExam},
     monitoring::time::jakarta_day,
     settings::{repository::SettingsRepository, AdminSettings, SupervisionPolicy},
     storage::Store,
@@ -79,6 +80,19 @@ struct TeacherWebhookSettings {
 #[serde(rename_all = "camelCase")]
 struct TeacherSettingsPage {
     settings: TeacherWebhookSettings,
+    policy: SupervisionPolicy,
+}
+
+/// Combined public student bootstrap.
+///
+/// The student home needs the public exam list and the proctoring policy. One
+/// response lets the SPA fetch both over a single request instead of two, which
+/// matters during an exam-start burst when every student loads the page at the
+/// same time.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PublicBootstrapPage {
+    exams: Vec<PublicExam>,
     policy: SupervisionPolicy,
 }
 
@@ -174,9 +188,10 @@ where
         self
     }
 
-    /// Builds the three canonical `/api/...` routes.
+    /// Builds the canonical `/api/...` routes.
     pub fn router(self) -> Router {
         let router = Router::new()
+            .route("/api/bootstrap", get(public_bootstrap::<A>))
             .route("/api/teacher/exams", get(teacher_exams::<A>))
             .route("/api/teacher/settings", get(teacher_settings::<A>))
             .route("/api/admin/bootstrap", get(admin_bootstrap::<A>))
@@ -210,6 +225,39 @@ where
 // ---------------------------------------------------------------------------
 // Handlers
 // ---------------------------------------------------------------------------
+
+/// `GET /api/bootstrap`
+///
+/// Always returns the public exam projection, even for a teacher session, so a
+/// cached or shared response can never carry a PIN or a stored form URL.
+async fn public_bootstrap<A>(State(api): State<PageLoadsApi<A>>) -> Response
+where
+    A: AccountsAuth + Send + Sync + ?Sized + 'static,
+{
+    let settings = match SettingsRepository::new(api.store.clone()).get().await {
+        Ok(settings) => settings,
+        Err(_) => return internal_failure(),
+    };
+    let global_form_url = if settings.google_form_url.is_empty() {
+        api.global_form_url.as_ref()
+    } else {
+        settings.google_form_url.as_str()
+    };
+
+    let exams = match ExamRepository::new(&api.store).list().await {
+        Ok(exams) => exams
+            .iter()
+            .map(|exam| exam.public(global_form_url))
+            .collect(),
+        Err(_) => return internal_failure(),
+    };
+
+    Json(PublicBootstrapPage {
+        exams,
+        policy: settings.policy,
+    })
+    .into_response()
+}
 
 async fn teacher_exams<A>(State(api): State<PageLoadsApi<A>>, headers: HeaderMap) -> Response
 where

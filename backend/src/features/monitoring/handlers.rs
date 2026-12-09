@@ -743,18 +743,16 @@ async fn build_dashboard(
         .await?;
     let day = jakarta_day(now_ms);
     // The legacy dashboard resolves today's logs before taking its ten newest.
-    // Reading the newest thousand overall is equivalent for the ten newest of
-    // today and avoids an unbounded page.
-    let logs: Vec<MonitoringLog> = repository
-        .recent_logs_in_room(1_000, room_scope)
-        .await?
-        .into_iter()
-        .filter(|log| {
-            log.created_at.as_str() >= day.start_iso.as_str()
-                && log.created_at.as_str() < day.end_iso.as_str()
-        })
-        .take(DASHBOARD_LOG_LIMIT)
-        .collect();
+    // Filtering in SQL reads ten rows through the created_at index instead of
+    // loading a thousand-row page and discarding almost all of it in memory.
+    let logs = repository
+        .recent_logs_in_range_in_room(
+            day.start_iso.as_str(),
+            day.end_iso.as_str(),
+            DASHBOARD_LOG_LIMIT,
+            room_scope,
+        )
+        .await?;
 
     let exams = ExamRepository::new(store)
         .list()

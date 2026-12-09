@@ -10,6 +10,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
 };
+use std::time::Duration;
 
 use libsql::{Builder, Connection};
 use thiserror::Error;
@@ -139,6 +140,18 @@ impl From<TransactionMode> for libsql::TransactionBehavior {
 /// already get from their own streams.
 pub const DEFAULT_REMOTE_POOL_SIZE: usize = 8;
 
+/// Upper bound on one direct read statement.
+///
+/// The libsql client has no per-statement deadline. A stalled Hrana stream can
+/// therefore sit for the transport's own timeout (observed p99 was 30 s) while
+/// the caller has already given up. Session resolution caps its wait at 5 s, so
+/// reads that exceed this bound are abandoned and their pool slot is replaced,
+/// which keeps the eight directory workers from wedging permanently.
+///
+/// Writes are deliberately not time-bounded here: a timed-out write may still
+/// commit, and the request layer already has a 20 s deadline for that path.
+pub const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(4);
+
 /// One independently reconnectable connection slot.
 struct PoolSlot {
     /// Incremented whenever this slot is replaced, so a concurrent failure
@@ -158,6 +171,7 @@ pub struct Store {
     _database: Arc<libsql::Database>,
     pool: Arc<Vec<tokio::sync::RwLock<PoolSlot>>>,
     next: Arc<AtomicUsize>,
+    read_timeout: Duration,
 }
 
 impl Store {
@@ -233,6 +247,7 @@ impl Store {
             _database: Arc::new(database),
             pool: Arc::new(pool),
             next: Arc::new(AtomicUsize::new(0)),
+            read_timeout: DEFAULT_READ_TIMEOUT,
         })
     }
 
@@ -287,22 +302,36 @@ impl Store {
     pub async fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Row>, StorageError> {
         let index = self.slot_index();
         let (generation, conn) = self.checkout(index).await;
-        let rows = match conn
-            .query(sql, to_libsql_params(params))
-            .await
-            .map_err(classify)
-        {
-            Err(StorageError::Unavailable) => {
-                let fresh = self.reconnect_if_current(index, generation).await?;
-                fresh
-                    .query(sql, to_libsql_params(params))
-                    .await
-                    .map_err(classify)?
-            }
-            other => other?,
+        let operation = async {
+            let rows = match conn
+                .query(sql, to_libsql_params(params))
+                .await
+                .map_err(classify)
+            {
+                Err(StorageError::Unavailable) => {
+                    let fresh = self.reconnect_if_current(index, generation).await?;
+                    fresh
+                        .query(sql, to_libsql_params(params))
+                        .await
+                        .map_err(classify)?
+                }
+                other => other?,
+            };
+            let mut rows = rows;
+            collect_rows(&mut rows).await
         };
-        let mut rows = rows;
-        collect_rows(&mut rows).await
+
+        match tokio::time::timeout(self.read_timeout, operation).await {
+            Ok(result) => result,
+            Err(_) => {
+                tracing::warn!(
+                    timeout_ms = self.read_timeout.as_millis() as u64,
+                    "read query exceeded timeout; replacing pool slot"
+                );
+                let _ = self.reconnect_if_current(index, generation).await;
+                Err(StorageError::Unavailable)
+            }
+        }
     }
 
     /// Executes a read expected to produce at most one row.

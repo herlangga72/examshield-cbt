@@ -307,8 +307,24 @@ pub fn start_attempt_with_policy(
         });
     }
 
+    let attempt = new_attempt(&request);
+
+    Ok(StartResult {
+        attempt,
+        resumed: false,
+        prior,
+        events,
+    })
+}
+
+/// Builds a fresh active attempt from a start request.
+///
+/// This is the `existing == None` branch of [`start_attempt_with_policy`]
+/// without the policy parameter. The fast repository path uses it to insert a
+/// brand-new attempt with one round trip and no settings read.
+pub fn new_attempt(request: &StartRequest<'_>) -> Attempt {
     let duration = request.exam.duration_minutes.max(1);
-    let attempt = Attempt {
+    Attempt {
         id: request.new_id.to_owned(),
         exam_id: request.exam.id.clone(),
         subject: request.exam.subject.clone(),
@@ -338,14 +354,7 @@ pub fn start_attempt_with_policy(
         exit_reason: None,
         created_at: request.now,
         updated_at: request.now,
-    };
-
-    Ok(StartResult {
-        attempt,
-        resumed: false,
-        prior,
-        events,
-    })
+    }
 }
 
 /// Result of a resume.

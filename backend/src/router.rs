@@ -26,6 +26,7 @@ use serde_json::json;
 use tower::ServiceBuilder;
 use tower_http::{
     catch_panic::CatchPanicLayer,
+    compression::CompressionLayer,
     limit::RequestBodyLimitLayer,
     set_header::SetResponseHeaderLayer,
     trace::{DefaultOnFailure, TraceLayer},
@@ -45,6 +46,7 @@ use crate::{
     },
     attempts::{
         cache::AttemptCache,
+        snapshot,
         student_handlers::{student_routes, StudentState},
         teacher_handlers::{SignedSessionTeacherAuth, SystemClock, TeacherApi},
     },
@@ -248,6 +250,23 @@ impl AppState {
             services: Some(Arc::new(services)),
         })
     }
+
+    /// Starts the process background tasks that amortize database work.
+    ///
+    /// The serve entry point calls this once. Tests build state without it so
+    /// they stay deterministic; the API still works, just without the bulk
+    /// refresh (every cache miss falls back to a single-row read).
+    pub fn start_background_tasks(&self) {
+        let Some(services) = self.services.as_ref() else {
+            return;
+        };
+        if snapshot::spawn(services.store.clone(), services.attempt_cache.clone()).is_some() {
+            tracing::info!(
+                interval_ms = crate::attempts::SNAPSHOT_INTERVAL.as_millis() as u64,
+                "attempt snapshot refresh started"
+            );
+        }
+    }
 }
 
 /// Fail-closed state construction failure. No variant carries a secret.
@@ -274,6 +293,8 @@ impl std::error::Error for StateError {}
 
 /// Runtime services mounted under `/api`.
 struct Services {
+    store: Store,
+    attempt_cache: AttemptCache,
     auth_state: AuthState,
     exam_router: Router,
     account_router: Router,
@@ -372,7 +393,7 @@ impl Services {
             SignedSessionTeacherAuth::new(signer.clone(), Arc::clone(&directory), unix_now_ms);
         let teacher_router = TeacherApi::new(store.clone(), teacher_auth, csrf.clone())
             .with_policy(policy_cache.clone())
-            .with_attempt_cache(attempt_cache)
+            .with_attempt_cache(attempt_cache.clone())
             .with_optional_webhook_dispatcher(webhook_dispatcher)
             .router();
 
@@ -390,11 +411,14 @@ impl Services {
         // Monitoring reads use the same signed-session authority and Store as
         // the teacher mutations, so revocation and data views stay consistent.
         let monitoring_auth = SignedSessionTeacherAuth::new(signer, directory, unix_now_ms);
-        let monitoring_router = MonitoringApi::new(store, monitoring_auth, Arc::new(SystemClock))
-            .with_policy(policy_cache)
-            .api_router();
+        let monitoring_router =
+            MonitoringApi::new(store.clone(), monitoring_auth, Arc::new(SystemClock))
+                .with_policy(policy_cache)
+                .api_router();
 
         Ok(Self {
+            store,
+            attempt_cache,
             auth_state,
             exam_router,
             account_router,
@@ -592,7 +616,10 @@ pub fn build_router(state: AppState) -> Router {
                 timeout_state,
                 timeout_middleware,
             ))
-            .layer(RequestBodyLimitLayer::new(body_limit)),
+            .layer(RequestBodyLimitLayer::new(body_limit))
+            // Outermost: compress the final body, including JSON from handlers
+            // and static assets. Small responses stay uncompressed.
+            .layer(CompressionLayer::new()),
     )
 }
 

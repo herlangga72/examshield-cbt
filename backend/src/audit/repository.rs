@@ -17,10 +17,8 @@ const SELECT_LOGS_SQL: &str = "SELECT id, created_at, \"timestamp\", student_nam
 const SELECT_LOGS_IN_ROOM_SQL: &str =
     "SELECT l.id, l.created_at, l.\"timestamp\", l.student_name, l.nisn, l.subject, \
             l.reason AS violation_type, l.total_violations, l.kind, l.attempt_id \
-     FROM logs l JOIN attempts a ON a.id = l.attempt_id \
-     WHERE (a.exam_room = ?1 \
-            OR (a.exam_room <> '' AND CAST(a.exam_room AS INTEGER) = CAST(?1 AS INTEGER))) \
-     ORDER BY l.created_at DESC, l.rowid DESC LIMIT ?2";
+     FROM logs l WHERE l.exam_room = ?1 \
+     ORDER BY l.created_at DESC, l.id DESC LIMIT ?2";
 
 /// Audit log persistence bound to one [`Store`].
 ///
@@ -51,8 +49,9 @@ impl AuditRepository {
 
     /// Returns up to `limit` rows for one exam room, newest first.
     ///
-    /// Logs without an attempt cannot be attributed to a room, so a scoped
-    /// teacher never sees them.
+    /// Logs without an attempt keep an empty room, so a scoped teacher never
+    /// sees them. The room is denormalized onto `logs`, so this is one index
+    /// range scan with no attempts join.
     pub async fn list_recent_in_room(
         &self,
         limit: u32,

@@ -580,8 +580,15 @@ async fn insert_log(
         .execute(
             "INSERT INTO logs (\
                  id, attempt_id, kind, reason, total_violations, student_name, \
-                 nisn, subject, \"timestamp\", created_at\
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 nisn, subject, \"timestamp\", created_at, exam_room\
+             ) VALUES (\
+                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, \
+                 COALESCE((\
+                     SELECT CASE WHEN a.exam_room = '' THEN '' \
+                                 ELSE CAST(CAST(a.exam_room AS INTEGER) AS TEXT) END \
+                       FROM attempts a WHERE a.id = ?2\
+                 ), '')\
+             )",
             &[
                 SqlValue::Text(id.to_owned()),
                 SqlValue::Text(attempt_id.to_owned()),

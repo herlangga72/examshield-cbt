@@ -89,7 +89,7 @@ fn registered_migrations_match_committed_files() {
 
     assert_eq!(
         migrations.len(),
-        6,
+        7,
         "all committed migrations are registered"
     );
     assert_eq!(migrations[0].version, "0001_initial");
@@ -98,6 +98,7 @@ fn registered_migrations_match_committed_files() {
     assert_eq!(migrations[3].version, "0004_nullable_legacy_logs");
     assert_eq!(migrations[4].version, "0005_exam_room");
     assert_eq!(migrations[5].version, "0006_supervision_policy");
+    assert_eq!(migrations[6].version, "0007_log_exam_room");
     assert_eq!(
         migrations[1].version, RATE_LIMIT_SCHEMA_VERSION,
         "the registry key must match the rate-limit module"
@@ -130,6 +131,14 @@ fn registered_migrations_match_committed_files() {
     assert!(migrations[3].sql.contains("logs_reject_delete"));
     assert!(migrations[4].sql.contains("ADD COLUMN exam_room"));
     assert!(migrations[4].sql.contains("idx_attempts_exam_room_status"));
+    assert!(migrations[6].sql.contains("ALTER TABLE logs"));
+    assert!(migrations[6].sql.contains("ADD COLUMN exam_room"));
+    assert!(migrations[6]
+        .sql
+        .contains("DROP TRIGGER logs_reject_update"));
+    assert!(migrations[6]
+        .sql
+        .contains("idx_logs_exam_room_created_at_id"));
 }
 
 #[tokio::test]
@@ -168,6 +177,7 @@ async fn empty_database_applies_committed_migrations() {
         );
     }
     assert!(column_exists(&store, "attempts", "revision").await);
+    assert!(column_exists(&store, "logs", "exam_room").await);
     assert_eq!(
         count_rows(&store, "schema_migrations").await,
         migrations.len() as i64
@@ -221,6 +231,7 @@ async fn upgrade_from_0001_applies_pending_migrations() {
             "0004_nullable_legacy_logs".to_owned(),
             "0005_exam_room".to_owned(),
             "0006_supervision_policy".to_owned(),
+            "0007_log_exam_room".to_owned(),
         ],
         "only the pending migrations are applied, in order"
     );
@@ -273,6 +284,7 @@ async fn upgrade_from_0002_applies_only_0003() {
             "0004_nullable_legacy_logs".to_owned(),
             "0005_exam_room".to_owned(),
             "0006_supervision_policy".to_owned(),
+            "0007_log_exam_room".to_owned(),
         ]
     );
     assert_eq!(upgraded.already_applied, 2);
@@ -321,6 +333,7 @@ async fn upgrade_from_0003_applies_only_0004_and_preserves_every_audit_field() {
             "0004_nullable_legacy_logs".to_owned(),
             "0005_exam_room".to_owned(),
             "0006_supervision_policy".to_owned(),
+            "0007_log_exam_room".to_owned(),
         ]
     );
     assert_eq!(upgraded.already_applied, 3);
@@ -423,6 +436,7 @@ async fn upgrade_from_0003_applies_only_0004_and_preserves_every_audit_field() {
         "idx_logs_created_at_id",
         "idx_logs_kind_created_at",
         "idx_logs_attempt_id_created_at",
+        "idx_logs_exam_room_created_at_id",
     ] {
         let row = store
             .query_one(
@@ -435,6 +449,83 @@ async fn upgrade_from_0003_applies_only_0004_and_preserves_every_audit_field() {
             .expect("count row");
         assert_eq!(row.integer("total"), Some(1), "expected index {index}");
     }
+}
+
+#[tokio::test]
+async fn log_room_backfill_normalizes_legacy_attempt_rooms() {
+    let dir = TempDir::new().expect("temp dir");
+    let store = open_store(&dir).await;
+    let migrations = embedded_migrations();
+
+    run_migrations(&store, &migrations[..6])
+        .await
+        .expect("apply the pre-room-log schema");
+    for (id, room) in [("attempt-7", "07"), ("attempt-8", "8")] {
+        store
+            .execute(
+                "INSERT INTO attempts (\
+                     id, exam_id, subject, student_name, nisn, client_id, exam_room, \
+                     status, started_at, deadline, last_resume_at\
+                 ) VALUES (?1, 'exam-1', 'Matematika', 'Siti', ?1, 'device-12345', ?2, \
+                           'active', '2026-11-15T00:00:00.000Z', 1, \
+                           '2026-11-15T00:00:00.000Z')",
+                &[
+                    SqlValue::Text(id.to_owned()),
+                    SqlValue::Text(room.to_owned()),
+                ],
+            )
+            .await
+            .expect("seed attempt");
+    }
+    for (id, attempt_id) in [
+        ("log-room-7", Some("attempt-7")),
+        ("log-room-8", Some("attempt-8")),
+        ("log-legacy", None),
+    ] {
+        store
+            .execute(
+                "INSERT INTO logs (\
+                     id, attempt_id, kind, reason, total_violations, student_name, \
+                     nisn, subject, \"timestamp\", created_at\
+                 ) VALUES (?1, ?2, 'violation', 'Pindah tab', 1, 'Siti', '1', \
+                           'Matematika', '15/11/2026, 07.00.00', \
+                           '2026-11-15T00:00:00.000Z')",
+                &[
+                    SqlValue::Text(id.to_owned()),
+                    attempt_id
+                        .map(|value| SqlValue::Text(value.to_owned()))
+                        .unwrap_or(SqlValue::Null),
+                ],
+            )
+            .await
+            .expect("seed audit row");
+    }
+
+    let upgraded = run_migrations(&store, migrations)
+        .await
+        .expect("apply the room-log migration");
+    assert_eq!(upgraded.applied, vec!["0007_log_exam_room".to_owned()]);
+
+    for (id, expected) in [("log-room-7", "7"), ("log-room-8", "8"), ("log-legacy", "")] {
+        let row = store
+            .query_one(
+                "SELECT exam_room FROM logs WHERE id = ?1",
+                &[SqlValue::Text(id.to_owned())],
+            )
+            .await
+            .expect("read room")
+            .expect("log row");
+        assert_eq!(row.text("exam_room"), Some(expected), "log {id}");
+    }
+
+    // The append-only guard is restored after the backfill.
+    assert!(store
+        .execute(
+            "UPDATE logs SET exam_room = '8' WHERE id = 'log-room-7'",
+            &[]
+        )
+        .await
+        .is_err());
 }
 
 #[tokio::test]
@@ -727,6 +818,7 @@ async fn modified_0002_content_with_same_version_is_rejected() {
         migrations[3],
         migrations[4],
         migrations[5],
+        migrations[6],
     ];
     let error = run_migrations(&store, &edited)
         .await
@@ -757,6 +849,7 @@ async fn modified_0003_content_with_same_version_is_rejected() {
         migrations[3],
         migrations[4],
         migrations[5],
+        migrations[6],
     ];
     let error = run_migrations(&store, &edited)
         .await

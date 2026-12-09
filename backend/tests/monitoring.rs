@@ -195,14 +195,20 @@ async fn insert_log_for_attempt(
         .execute(
             "INSERT INTO logs (\
                 id, attempt_id, kind, reason, total_violations, student_name, nisn, \
-                subject, \"timestamp\", created_at\
+                subject, \"timestamp\", created_at, exam_room\
              ) VALUES (?, ?, ?, 'Alasan', 1, 'Siti Aminah', 'nisn-1', \
-                       'Matematika', '15/11/2026, 12.00.00', ?)",
+                       'Matematika', '15/11/2026, 12.00.00', ?, \
+                       COALESCE((\
+                           SELECT CASE WHEN a.exam_room = '' THEN '' \
+                                       ELSE CAST(CAST(a.exam_room AS INTEGER) AS TEXT) END \
+                             FROM attempts a WHERE a.id = ?\
+                       ), ''))",
             &[
                 SqlValue::Text(id.to_owned()),
                 SqlValue::Text(attempt_id.to_owned()),
                 SqlValue::Text(kind.to_owned()),
                 SqlValue::Text(created_at.to_owned()),
+                SqlValue::Text(attempt_id.to_owned()),
             ],
         )
         .await
@@ -339,9 +345,14 @@ async fn insert_log_in(target: Exec<'_>, id: &str, kind: &str, created_at: &str)
         .execute(
             "INSERT INTO logs (\
                 id, attempt_id, kind, reason, total_violations, student_name, nisn, \
-                subject, \"timestamp\", created_at\
+                subject, \"timestamp\", created_at, exam_room\
              ) VALUES (?, 'attempt-1', ?, 'Alasan', 1, 'Siti Aminah', 'nisn-1', \
-                       'Matematika', '15/11/2026, 12.00.00', ?)",
+                       'Matematika', '15/11/2026, 12.00.00', ?, \
+                       COALESCE((\
+                           SELECT CASE WHEN a.exam_room = '' THEN '' \
+                                       ELSE CAST(CAST(a.exam_room AS INTEGER) AS TEXT) END \
+                             FROM attempts a WHERE a.id = 'attempt-1'\
+                       ), ''))",
             &[
                 SqlValue::Text(id.to_owned()),
                 SqlValue::Text(kind.to_owned()),
@@ -506,6 +517,29 @@ async fn room_scoped_counts_and_recent_logs_exclude_other_rooms() {
         .expect("room logs");
     let ids: Vec<&str> = logs.iter().map(|log| log.id.as_str()).collect();
     assert_eq!(ids, vec!["log-room-7"]);
+
+    let logs = repository
+        .recent_logs_in_range_in_room(
+            "2026-11-15T00:00:00.000Z",
+            "2026-11-16T00:00:00.000Z",
+            100,
+            Some("7"),
+        )
+        .await
+        .expect("room range logs");
+    let ids: Vec<&str> = logs.iter().map(|log| log.id.as_str()).collect();
+    assert_eq!(ids, vec!["log-room-7"]);
+
+    let logs = repository
+        .recent_logs_in_range_in_room(
+            "2026-11-16T00:00:00.000Z",
+            "2026-11-17T00:00:00.000Z",
+            100,
+            Some("7"),
+        )
+        .await
+        .expect("outside range logs");
+    assert!(logs.is_empty());
 }
 
 // ---------------------------------------------------------------------------

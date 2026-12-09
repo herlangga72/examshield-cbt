@@ -780,8 +780,9 @@ impl MonitoringRepository {
 
     /// Newest audit rows for one exam room.
     ///
-    /// Logs without an attempt cannot be attributed to a room and are excluded
-    /// from a scoped dashboard.
+    /// Logs without an attempt keep an empty room and are excluded from a
+    /// scoped dashboard. The room is denormalized onto `logs`, so this is one
+    /// index range scan instead of a primary-key probe per scanned log row.
     pub async fn recent_logs_in_room(
         &self,
         limit: usize,
@@ -794,10 +795,7 @@ impl MonitoringRepository {
                     .query(
                         "SELECT l.id, l.created_at, l.\"timestamp\", l.student_name, l.nisn, \
                                 l.subject, l.reason, l.total_violations, l.kind, l.attempt_id \
-                         FROM logs l JOIN attempts a ON a.id = l.attempt_id \
-                         WHERE (a.exam_room = ?1 \
-                                OR (a.exam_room <> '' \
-                                    AND CAST(a.exam_room AS INTEGER) = CAST(?1 AS INTEGER))) \
+                         FROM logs l WHERE l.exam_room = ?1 \
                          ORDER BY l.created_at DESC, l.id DESC LIMIT ?2",
                         &[SqlValue::Text(room.to_owned()), SqlValue::Integer(limit)],
                     )
@@ -810,6 +808,57 @@ impl MonitoringRepository {
                                 reason, total_violations, kind, attempt_id \
                          FROM logs ORDER BY created_at DESC, id DESC LIMIT ?",
                         &[SqlValue::Integer(limit)],
+                    )
+                    .await?
+            }
+        };
+        rows.iter().map(parse_log).collect()
+    }
+
+    /// Newest audit rows inside one UTC range, optionally scoped to a room.
+    ///
+    /// The dashboard only needs today's newest rows. Filtering in SQL uses the
+    /// `created_at` index and reads `limit` rows instead of loading a
+    /// thousand-row page and discarding almost all of it in memory.
+    pub async fn recent_logs_in_range_in_room(
+        &self,
+        start_iso: &str,
+        end_iso: &str,
+        limit: usize,
+        exam_room: Option<&str>,
+    ) -> Result<Vec<MonitoringLog>, MonitoringError> {
+        let limit = limit.clamp(1, 1_000) as i64;
+        let rows = match exam_room {
+            Some(room) => {
+                self.store
+                    .query(
+                        "SELECT l.id, l.created_at, l.\"timestamp\", l.student_name, l.nisn, \
+                                l.subject, l.reason, l.total_violations, l.kind, l.attempt_id \
+                         FROM logs l \
+                         WHERE l.exam_room = ?3 \
+                           AND l.created_at >= ?1 AND l.created_at < ?2 \
+                         ORDER BY l.created_at DESC, l.id DESC LIMIT ?4",
+                        &[
+                            SqlValue::Text(start_iso.to_owned()),
+                            SqlValue::Text(end_iso.to_owned()),
+                            SqlValue::Text(room.to_owned()),
+                            SqlValue::Integer(limit),
+                        ],
+                    )
+                    .await?
+            }
+            None => {
+                self.store
+                    .query(
+                        "SELECT id, created_at, \"timestamp\", student_name, nisn, subject, \
+                                reason, total_violations, kind, attempt_id \
+                         FROM logs WHERE created_at >= ?1 AND created_at < ?2 \
+                         ORDER BY created_at DESC, id DESC LIMIT ?3",
+                        &[
+                            SqlValue::Text(start_iso.to_owned()),
+                            SqlValue::Text(end_iso.to_owned()),
+                            SqlValue::Integer(limit),
+                        ],
                     )
                     .await?
             }

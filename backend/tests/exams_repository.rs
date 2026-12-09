@@ -130,6 +130,49 @@ async fn create_list_find_delete_round_trip_preserves_stored_order() {
 }
 
 #[tokio::test]
+async fn combined_reads_return_exam_and_global_form_url_in_one_query() {
+    let fixture = Fixture::new().await;
+    let repository = fixture.repository();
+    let created = repository
+        .create(&sample_exam("1234"))
+        .await
+        .expect("create exam");
+
+    fixture
+        .store
+        .execute(
+            "INSERT INTO settings (id, google_form_url) VALUES ('portal', ?1) \
+             ON CONFLICT(id) DO UPDATE SET google_form_url = excluded.google_form_url",
+            &[SqlValue::Text(
+                "https://example.test/global-form".to_owned(),
+            )],
+        )
+        .await
+        .expect("seed settings");
+
+    let (found, global_form_url) = repository
+        .find_with_global_form_url(&created.id)
+        .await
+        .expect("combined find")
+        .expect("exam exists");
+    assert_eq!(found, created);
+    assert_eq!(global_form_url, "https://example.test/global-form");
+
+    let (exams, global_form_url) = repository
+        .list_with_global_form_url()
+        .await
+        .expect("combined list");
+    assert_eq!(exams, vec![created]);
+    assert_eq!(global_form_url, "https://example.test/global-form");
+
+    assert!(repository
+        .find_with_global_form_url("exam_missing")
+        .await
+        .expect("missing find")
+        .is_none());
+}
+
+#[tokio::test]
 async fn public_projection_never_serializes_pin_or_form_url() {
     let fixture = Fixture::new().await;
     let repository = fixture.repository();

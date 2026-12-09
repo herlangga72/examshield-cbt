@@ -152,6 +152,8 @@ async fn run() -> Result<(), String> {
 
     let state = AppState::with_services(config, Readiness::ready(), store)
         .map_err(|error| error.to_string())?;
+    // Match the production serve path, including the periodic bulk refresh.
+    state.start_background_tasks();
     let app = examshield_backend::build_router(state);
 
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));

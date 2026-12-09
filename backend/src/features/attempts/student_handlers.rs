@@ -66,10 +66,10 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::attempts::lifecycle::{AttemptError, AttemptEvent, StartRequest};
 use crate::attempts::model::{
-    normalize_exam_room, rotate_unlock_code, trim_truncate, ClientAttempt, ClientStatus,
+    normalize_exam_room, rotate_unlock_code, trim_truncate, Attempt, ClientAttempt, ClientStatus,
     ExamSnapshot,
 };
-use crate::attempts::repository::{AttemptRepository, AttemptRepositoryError};
+use crate::attempts::repository::{AttemptRepository, AttemptRepositoryError, NewStartInput};
 use crate::attempts::AttemptCache;
 use crate::exams::repository::{resolve_form_url, ExamRepository, PublicExam};
 use crate::settings::PolicyCache;
@@ -303,13 +303,6 @@ async fn unlock(
     Path(exam_id): Path<String>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> Response {
-    let exams = ExamRepository::new(&state.store);
-    let exam = match exams.find(&exam_id).await {
-        Ok(Some(exam)) => exam,
-        Ok(None) => return problem(StatusCode::NOT_FOUND, MISSING_EXAM_MESSAGE, None),
-        Err(error) => return internal(error),
-    };
-
     let body = match body {
         Ok(Json(body)) => body,
         Err(_) => return problem(StatusCode::BAD_REQUEST, MALFORMED_JSON_MESSAGE, None),
@@ -338,17 +331,78 @@ async fn unlock(
     if client_id.chars().count() < MIN_CLIENT_ID_LENGTH {
         return problem(StatusCode::BAD_REQUEST, INVALID_DEVICE_MESSAGE, None);
     }
+
+    let now = state.now();
+    let new_id = state.random.attempt_id();
+    let new_code = state.random.unlock_code();
+
+    // Hot path: one statement validates the exam id and PIN, inserts the new
+    // attempt, and returns the exam fields the response needs.
+    let input = NewStartInput {
+        exam_id: &exam_id,
+        pin,
+        student_name: &student_name,
+        nisn: &nisn,
+        exam_room: &exam_room,
+        client_id: &client_id,
+        now,
+        new_id: &new_id,
+        unlock_code: &new_code,
+    };
+    match state.attempts.start_new_with_exam(&input).await {
+        Ok(Some(started)) => {
+            let db_global_form_url = started.exam.global_form_url.as_str();
+            let global_form_url = if db_global_form_url.is_empty() {
+                state.global_form_url.as_deref().unwrap_or_default()
+            } else {
+                db_global_form_url
+            };
+            let url = resolved_exam_url(
+                &started.exam.url,
+                started.exam.uses_global_url,
+                global_form_url,
+            );
+            let public = public_exam(
+                started.exam.id,
+                started.exam.subject,
+                started.exam.date,
+                started.exam.start_time,
+                started.exam.end_time,
+                started.exam.duration,
+                !url.is_empty(),
+            );
+            return unlock_response(public, url, &started.attempt, false, now);
+        }
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(
+                error = %error,
+                "one-shot unlock start fell back to the explicit path"
+            );
+        }
+    }
+
+    // Zero rows is ambiguous: missing exam, wrong PIN, or an existing open
+    // attempt. Resolve it explicitly so the legacy status codes are preserved.
+    let exams = ExamRepository::new(&state.store);
+    let (exam, db_global_form_url) = match exams.find_with_global_form_url(&exam_id).await {
+        Ok(Some(pair)) => pair,
+        Ok(None) => return problem(StatusCode::NOT_FOUND, MISSING_EXAM_MESSAGE, None),
+        Err(error) => return internal(error),
+    };
+    let global_form_url = if db_global_form_url.is_empty() {
+        state.global_form_url.clone().unwrap_or_default()
+    } else {
+        db_global_form_url
+    };
     if !safe_equal(pin, &exam.pin) {
         return problem(StatusCode::FORBIDDEN, WRONG_EXAM_PIN_MESSAGE, None);
     }
-    let now = state.now();
     let snapshot = ExamSnapshot {
         id: exam.id.clone(),
         subject: exam.subject.clone(),
         duration_minutes: i64::from(exam.duration),
     };
-    let new_id = state.random.attempt_id();
-    let new_code = state.random.unlock_code();
     let started = state
         .attempts
         .start(StartRequest {
@@ -369,10 +423,52 @@ async fn unlock(
     };
     dispatch_webhook(&state, &started.events);
 
+    let url = resolve_form_url(&exam, &global_form_url).to_owned();
+    let public = PublicExam::from_exam(&exam, &global_form_url);
+    unlock_response(public, url, &started.attempt, started.resumed, now)
+}
+
+/// Builds the public exam projection from the one-shot `RETURNING` fields.
+fn public_exam(
+    id: String,
+    subject: String,
+    date: String,
+    start_time: String,
+    end_time: String,
+    duration: u16,
+    has_form: bool,
+) -> PublicExam {
+    PublicExam {
+        id,
+        subject,
+        date,
+        start_time,
+        end_time,
+        duration,
+        has_form,
+    }
+}
+
+fn resolved_exam_url(url: &str, uses_global_url: bool, global_form_url: &str) -> String {
+    if !url.is_empty() {
+        url.to_owned()
+    } else if uses_global_url {
+        global_form_url.to_owned()
+    } else {
+        String::new()
+    }
+}
+
+/// Shared success body for the one-shot and explicit start paths.
+fn unlock_response(
+    public: PublicExam,
+    url: String,
+    attempt: &Attempt,
+    resumed: bool,
+    now: i64,
+) -> Response {
     // Legacy order: the attempt is created before the form URL is resolved, so
     // an unconfigured URL still started the session.
-    let global = load_global_form_url(&state, &exams).await;
-    let url = resolve_form_url(&exam, &global).to_owned();
     if url.is_empty() {
         return problem(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -380,13 +476,10 @@ async fn unlock(
             None,
         );
     }
-
-    let public = PublicExam::from_exam(&exam, &global);
-    let attempt = ClientAttempt::from_attempt(&started.attempt, now);
-
+    let attempt = ClientAttempt::from_attempt(attempt, now);
     Json(json!({
         "ok": true,
-        "resumed": started.resumed,
+        "resumed": resumed,
         "url": url,
         "exam": public,
         "attempt": attempt,
@@ -408,6 +501,7 @@ async fn heartbeat(
     if client_id.chars().count() < MIN_CLIENT_ID_LENGTH {
         return problem(StatusCode::BAD_REQUEST, INVALID_DEVICE_MESSAGE, None);
     }
+    let seen = HeartbeatSeen::from_body(&body);
 
     let now = state.now();
     let started = Instant::now();
@@ -418,6 +512,11 @@ async fn heartbeat(
         Ok(result) => {
             dispatch_webhook(&state, &result.events);
             let status = ClientStatus::from_attempt(&result.attempt, now);
+            // The client echoes what it already knows. If nothing it renders has
+            // changed, an empty 204 saves the 270-byte status body on every beat.
+            if heartbeat_unchanged(&seen, &status) {
+                return StatusCode::NO_CONTENT.into_response();
+            }
             let mut response = Json(json!({
                 "ok": true,
                 "attempt": status,
@@ -455,13 +554,20 @@ async fn resume(
     dispatch_webhook(&state, &resumed.events);
 
     let exams = ExamRepository::new(&state.store);
-    let exam = match exams.find(&resumed.attempt.exam_id).await {
+    let exam = match exams
+        .find_with_global_form_url(&resumed.attempt.exam_id)
+        .await
+    {
         Ok(exam) => exam,
         Err(error) => return internal(error),
     };
-    let global = load_global_form_url(&state, &exams).await;
     let (public, url): (Value, String) = match exam {
-        Some(exam) => {
+        Some((exam, db_global_form_url)) => {
+            let global = if db_global_form_url.is_empty() {
+                state.global_form_url.clone().unwrap_or_default()
+            } else {
+                db_global_form_url
+            };
             let url = resolve_form_url(&exam, &global).to_owned();
             (json!(PublicExam::from_exam(&exam, &global)), url)
         }
@@ -676,15 +782,83 @@ fn internal(cause: impl std::fmt::Display) -> Response {
     problem(StatusCode::INTERNAL_SERVER_ERROR, INTERNAL_MESSAGE, None)
 }
 
-async fn load_global_form_url(state: &StudentState, exams: &ExamRepository<'_>) -> String {
-    match exams.load_global_form_url().await {
-        Ok(value) if !value.is_empty() => value,
-        Ok(_) => state.global_form_url.clone().unwrap_or_default(),
-        Err(error) => {
-            tracing::warn!(error = %error, "global form URL lookup failed; using injected fallback");
-            state.global_form_url.clone().unwrap_or_default()
+/// Client-visible state echoed by a heartbeat request.
+///
+/// Every field is optional so an older client that only sends `clientId` keeps
+/// receiving the full status body.
+#[derive(Clone, Default)]
+struct HeartbeatSeen {
+    violations: Option<u32>,
+    unlock_count: Option<u32>,
+    extension_count: Option<u32>,
+    locked: Option<bool>,
+    status: Option<String>,
+    remaining_seconds: Option<i64>,
+}
+
+impl HeartbeatSeen {
+    fn from_body(body: &Value) -> Self {
+        Self {
+            violations: field_u32(body, "violations"),
+            unlock_count: field_u32(body, "unlockCount"),
+            extension_count: field_u32(body, "extensionCount"),
+            locked: field_bool(body, "locked"),
+            status: body
+                .get("status")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            remaining_seconds: field_i64(body, "remainingSeconds"),
         }
     }
+}
+
+/// Whether the full status body would tell the client anything new.
+///
+/// Counters only move forward, so a client that is ahead of this instance's
+/// cache has already seen a newer write and needs no body. The remaining-time
+/// comparison keeps the client timer honest without resending the status on
+/// every beat.
+fn heartbeat_unchanged(seen: &HeartbeatSeen, status: &ClientStatus) -> bool {
+    let (
+        Some(violations),
+        Some(unlock_count),
+        Some(extension_count),
+        Some(locked),
+        Some(reported_status),
+        Some(remaining_seconds),
+    ) = (
+        seen.violations,
+        seen.unlock_count,
+        seen.extension_count,
+        seen.locked,
+        seen.status.as_deref(),
+        seen.remaining_seconds,
+    )
+    else {
+        return false;
+    };
+
+    violations >= status.violations
+        && unlock_count >= status.unlock_count
+        && extension_count >= status.extension_count
+        && locked == status.locked
+        && reported_status == status.status.as_str()
+        && status.remaining_seconds > 0
+        && (status.remaining_seconds - remaining_seconds).abs() <= 2
+}
+
+fn field_u32(body: &Value, key: &str) -> Option<u32> {
+    body.get(key)
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+}
+
+fn field_i64(body: &Value, key: &str) -> Option<i64> {
+    body.get(key).and_then(Value::as_i64)
+}
+
+fn field_bool(body: &Value, key: &str) -> Option<bool> {
+    body.get(key).and_then(Value::as_bool)
 }
 
 /// Reads a request field the way `String(value ?? '')` behaves for JSON.
@@ -716,6 +890,33 @@ fn safe_equal(left: &str, right: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn active_status() -> ClientStatus {
+        ClientStatus {
+            id: "attempt-1".to_owned(),
+            status: crate::attempts::model::AttemptStatus::Active,
+            deadline: 1_760_000_060_000,
+            remaining_seconds: 59,
+            violations: 0,
+            strikes: 0,
+            unlock_count: 0,
+            extension_count: 0,
+            locked: false,
+            ended_at: None,
+            exit_reason: None,
+        }
+    }
+
+    fn seen() -> HeartbeatSeen {
+        HeartbeatSeen {
+            violations: Some(0),
+            unlock_count: Some(0),
+            extension_count: Some(0),
+            locked: Some(false),
+            status: Some("active".to_owned()),
+            remaining_seconds: Some(58),
+        }
+    }
+
     #[test]
     fn safe_equal_accepts_only_identical_values() {
         assert!(safe_equal("Guru123", "Guru123"));
@@ -733,6 +934,40 @@ mod tests {
         assert_eq!(field_string(&body, "c"), "true");
         assert_eq!(field_string(&body, "d"), "");
         assert_eq!(field_string(&body, "missing"), "");
+    }
+
+    #[test]
+    fn heartbeat_is_unchanged_only_when_nothing_visible_moved() {
+        let status = active_status();
+        assert!(heartbeat_unchanged(&seen(), &status));
+        assert!(!heartbeat_unchanged(&HeartbeatSeen::default(), &status));
+
+        // A client ahead of this instance's snapshot already saw the write.
+        let ahead = HeartbeatSeen {
+            violations: Some(2),
+            ..seen()
+        };
+        assert!(heartbeat_unchanged(&ahead, &status));
+
+        let mut violation = active_status();
+        violation.violations = 1;
+        assert!(!heartbeat_unchanged(&seen(), &violation));
+
+        let mut unlocked = active_status();
+        unlocked.unlock_count = 1;
+        unlocked.locked = false;
+        assert!(!heartbeat_unchanged(&seen(), &unlocked));
+
+        let drifted = HeartbeatSeen {
+            remaining_seconds: Some(50),
+            ..seen()
+        };
+        assert!(!heartbeat_unchanged(&drifted, &status));
+
+        let mut expired = active_status();
+        expired.status = crate::attempts::model::AttemptStatus::Expired;
+        expired.remaining_seconds = 0;
+        assert!(!heartbeat_unchanged(&seen(), &expired));
     }
 
     #[test]

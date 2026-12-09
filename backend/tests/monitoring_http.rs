@@ -293,14 +293,20 @@ impl Fixture {
             .execute(
                 "INSERT INTO logs (\
                     id, attempt_id, kind, reason, total_violations, student_name, nisn, \
-                    subject, \"timestamp\", created_at\
+                    subject, \"timestamp\", created_at, exam_room\
                  ) VALUES (?, ?, ?, 'Alasan', 1, 'Siti Aminah', 'nisn-1', \
-                           'Matematika', '15/11/2026, 12.00.00', ?)",
+                           'Matematika', '15/11/2026, 12.00.00', ?, \
+                           COALESCE((\
+                               SELECT CASE WHEN a.exam_room = '' THEN '' \
+                                           ELSE CAST(CAST(a.exam_room AS INTEGER) AS TEXT) END \
+                                 FROM attempts a WHERE a.id = ?\
+                           ), ''))",
                 &[
                     SqlValue::Text(id.to_owned()),
                     SqlValue::Text(attempt_id.to_owned()),
                     SqlValue::Text(kind.to_owned()),
                     SqlValue::Text(created_at.to_owned()),
+                    SqlValue::Text(attempt_id.to_owned()),
                 ],
             )
             .await

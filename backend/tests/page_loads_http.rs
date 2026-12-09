@@ -17,7 +17,7 @@
 
 #![cfg(feature = "test-local")]
 
-use std::net::SocketAddr;
+use std::{io::Read, net::SocketAddr};
 
 use axum::{
     body::Body,
@@ -302,6 +302,108 @@ async fn every_teacher_page_load_rejects_anonymous_callers() {
     assert_eq!(bootstrap.body["accounts"], json!([]));
     assert!(bootstrap.body["settings"].is_null());
     assert!(bootstrap.body["database"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bootstrap_json_is_gzipped_for_bandwidth_sensitive_clients() {
+    let harness = harness().await;
+    harness.seed_settings(SETTINGS_FORM_URL, WEBHOOK_URL).await;
+    harness
+        .seed_exam("exam-gzip", "Matematika Sintetis", "2468", "", true)
+        .await;
+
+    let response = harness
+        .app
+        .clone()
+        .oneshot(request(
+            Method::GET,
+            "/api/bootstrap",
+            &[("accept-encoding", "gzip")],
+            None,
+        ))
+        .await
+        .expect("router response");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CONTENT_ENCODING)
+            .and_then(|value| value.to_str().ok()),
+        Some("gzip")
+    );
+
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("compressed body")
+        .to_bytes();
+    let mut json = String::new();
+    flate2::read::GzDecoder::new(&bytes[..])
+        .read_to_string(&mut json)
+        .expect("valid gzip body");
+    let value: Value = serde_json::from_str(&json).expect("json body");
+    assert!(value["policy"].is_object());
+    assert_eq!(value["exams"].as_array().map(Vec::len), Some(1));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn student_bootstrap_returns_exams_and_policy_in_one_public_response() {
+    let harness = harness().await;
+    harness.seed_settings(SETTINGS_FORM_URL, WEBHOOK_URL).await;
+    harness
+        .seed_exam(
+            "exam-explicit",
+            "Matematika Sintetis",
+            "2468",
+            "https://docs.google.com/forms/d/e/explicit/viewform",
+            false,
+        )
+        .await;
+    harness
+        .seed_exam("exam-global", "Fisika Sintetis", "1357", "", true)
+        .await;
+    harness.create_account("guru", Role::Teacher).await;
+    let cookie = harness.login("guru").await;
+
+    for (label, session) in [("anonymous", None), ("teacher", Some(cookie.as_str()))] {
+        let reply = get(&harness.app, "/api/bootstrap", session).await;
+        assert_eq!(reply.status, StatusCode::OK, "{label}: {}", reply.text);
+        reply.assert_no_store();
+        assert_eq!(
+            sorted(object_keys(&reply.body)),
+            vec!["exams", "policy"],
+            "{label}"
+        );
+
+        let exams = reply.body["exams"].as_array().expect("exam list");
+        assert_eq!(exams.len(), 2, "{label}");
+        for exam in exams {
+            let keys = sorted(object_keys(exam));
+            assert_eq!(
+                keys,
+                vec![
+                    "date",
+                    "duration",
+                    "endTime",
+                    "hasForm",
+                    "id",
+                    "startTime",
+                    "subject"
+                ],
+                "{label}"
+            );
+            assert!(
+                !reply.text.contains("2468") && !reply.text.contains("1357"),
+                "{label} leaked a PIN"
+            );
+        }
+
+        let policy = &reply.body["policy"];
+        assert!(policy["strikesBeforeLockdown"].is_number(), "{label}");
+        assert!(policy["awayLockMs"].is_number(), "{label}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

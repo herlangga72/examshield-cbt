@@ -49,6 +49,24 @@ const SELECT_EXAM_SQL: &str = concat!(
     " FROM exams WHERE id = ?1"
 );
 
+/// Reads the exam row and the portal global form URL in one statement.
+///
+/// The student unlock and resume paths need both values. A scalar subquery
+/// keeps the pair consistent and removes one cross-region round trip.
+const SELECT_EXAM_WITH_GLOBAL_URL_SQL: &str = concat!(
+    "SELECT e.id, e.subject, e.date, e.start_time, e.end_time, e.duration, e.pin, ",
+    "e.url, e.uses_global_url, e.created_at, e.updated_at, ",
+    "COALESCE(s.google_form_url, '') AS global_form_url ",
+    "FROM exams e LEFT JOIN settings s ON s.id = 'portal' WHERE e.id = ?1"
+);
+
+const SELECT_EXAMS_WITH_GLOBAL_URL_SQL: &str = concat!(
+    "SELECT e.id, e.subject, e.date, e.start_time, e.end_time, e.duration, e.pin, ",
+    "e.url, e.uses_global_url, e.created_at, e.updated_at, ",
+    "COALESCE(s.google_form_url, '') AS global_form_url ",
+    "FROM exams e LEFT JOIN settings s ON s.id = 'portal' ORDER BY e.rowid ASC"
+);
+
 const INSERT_EXAM_SQL: &str = "INSERT INTO exams \
      (id, subject, date, start_time, end_time, duration, pin, url, uses_global_url) \
      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)";
@@ -331,6 +349,50 @@ impl<'a> ExamRepository<'a> {
             .query_one(SELECT_EXAM_SQL, &[SqlValue::Text(id.to_owned())])
             .await?;
         row.as_ref().map(exam_from_row).transpose()
+    }
+
+    /// Reads one exam together with the portal global form URL.
+    ///
+    /// The raw settings value is returned. Callers apply the environment
+    /// fallback when it is empty, matching [`Self::load_global_form_url`].
+    pub async fn find_with_global_form_url(
+        &self,
+        id: &str,
+    ) -> Result<Option<(Exam, String)>, ExamRepositoryError> {
+        let row = self
+            .store
+            .query_one(
+                SELECT_EXAM_WITH_GLOBAL_URL_SQL,
+                &[SqlValue::Text(id.to_owned())],
+            )
+            .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let exam = exam_from_row(&row)?;
+        let global_form_url = row.text("global_form_url").unwrap_or_default().to_owned();
+        Ok(Some((exam, global_form_url)))
+    }
+
+    /// Lists exams together with the portal global form URL in one statement.
+    ///
+    /// The URL is identical on every row because the subquery targets the
+    /// singleton settings row. An empty list returns an empty URL; callers
+    /// apply the environment fallback if they need one.
+    pub async fn list_with_global_form_url(
+        &self,
+    ) -> Result<(Vec<Exam>, String), ExamRepositoryError> {
+        let rows = self
+            .store
+            .query(SELECT_EXAMS_WITH_GLOBAL_URL_SQL, &[])
+            .await?;
+        let global_form_url = rows
+            .first()
+            .and_then(|row| row.text("global_form_url"))
+            .unwrap_or_default()
+            .to_owned();
+        let exams = rows.iter().map(exam_from_row).collect::<Result<_, _>>()?;
+        Ok((exams, global_form_url))
     }
 
     /// Insert a validated exam and return the stored row.

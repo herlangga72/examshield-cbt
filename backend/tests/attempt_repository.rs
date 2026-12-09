@@ -19,7 +19,7 @@
 #![allow(dead_code, unused_imports)]
 
 use examshield_backend::{
-    attempts::{lifecycle, model, repository},
+    attempts::{cache::AttemptCache, lifecycle, model, repository, snapshot::refresh_once},
     storage,
 };
 
@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 use lifecycle::{AttemptEvent, AttemptEventKind, StartRequest, TIME_UP_REASON};
 use model::{Attempt, AttemptStatus, ExamSnapshot};
-use repository::{AttemptRepository, AttemptRepositoryError};
+use repository::{AttemptRepository, AttemptRepositoryError, NewStartInput};
 use storage::{run_embedded_migrations, SqlValue, Store};
 use tempfile::TempDir;
 
@@ -156,9 +156,126 @@ fn domain_error(error: AttemptRepositoryError) -> lifecycle::AttemptError {
         .expect("expected a domain error, not a storage failure")
 }
 
+async fn seed_exam_and_global_url(store: &Store, pin: &str) {
+    store
+        .execute(
+            "INSERT INTO exams \
+                 (id, subject, date, start_time, end_time, duration, pin, url, uses_global_url) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)",
+            &[
+                SqlValue::Text(EXAM.to_owned()),
+                SqlValue::Text("Matematika".to_owned()),
+                SqlValue::Text("2026-11-16".to_owned()),
+                SqlValue::Text("08:00".to_owned()),
+                SqlValue::Text("10:00".to_owned()),
+                SqlValue::Integer(1),
+                SqlValue::Text(pin.to_owned()),
+                SqlValue::Text("https://example.test/form".to_owned()),
+            ],
+        )
+        .await
+        .expect("seed exam");
+    store
+        .execute(
+            "INSERT INTO settings (id, google_form_url) VALUES ('portal', ?1)",
+            &[SqlValue::Text(
+                "https://example.test/global-form".to_owned(),
+            )],
+        )
+        .await
+        .expect("seed global form url");
+}
+
+fn new_start<'a>(nisn: &'a str, pin: &'a str, new_id: &'a str, now: i64) -> NewStartInput<'a> {
+    NewStartInput {
+        exam_id: EXAM,
+        pin,
+        student_name: "Siti Aminah",
+        nisn,
+        exam_room: "1",
+        client_id: CLIENT,
+        now,
+        new_id,
+        unlock_code: CODE,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Start and resume
 // ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn bulk_refresh_reloads_hot_attempts_and_keeps_newer_local_rows() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = database_path(&dir, "bulk-refresh.db");
+    let store = migrated_store(&path).await;
+    let repository = AttemptRepository::new(store.clone());
+
+    let first = start(&repository, "0000000001", CLIENT, "attempt-a", BASE)
+        .await
+        .expect("first start");
+    let second = start(&repository, "0000000002", OTHER_CLIENT, "attempt-b", BASE)
+        .await
+        .expect("second start");
+
+    assert!(repository
+        .find_many(&[])
+        .await
+        .expect("empty read")
+        .is_empty());
+    let rows = repository
+        .find_many(&[
+            "attempt-a".to_owned(),
+            "attempt-b".to_owned(),
+            "missing".to_owned(),
+        ])
+        .await
+        .expect("bulk read");
+    assert_eq!(rows.len(), 2, "one statement serves every known id");
+
+    // Two students poll, so both attempts enter the working set.
+    let cache = AttemptCache::new();
+    cache.store(&first.attempt).await;
+    cache.store(&second.attempt).await;
+
+    // Another instance records a violation. This process only learns about it
+    // from the next bulk refresh, never from a per-request read.
+    store
+        .execute(
+            "UPDATE attempts SET violations = 2, strikes = 1, updated_at = ?1 WHERE id = ?2",
+            &[
+                SqlValue::Text(examshield_backend::exams::time::format_utc_iso(
+                    BASE + 1_000,
+                )),
+                SqlValue::Text("attempt-a".to_owned()),
+            ],
+        )
+        .await
+        .expect("foreign write");
+
+    assert_eq!(refresh_once(&store, &cache).await, 2);
+    let refreshed = cache
+        .heartbeat("attempt-a", CLIENT, BASE + 2_000)
+        .await
+        .expect("cached attempt");
+    assert_eq!(refreshed.violations, 2);
+    assert_eq!(refreshed.strikes, 1);
+
+    // A newer local snapshot must survive a slower bulk read.
+    let mut local = refreshed.clone();
+    local.updated_at = BASE + 5_000;
+    local.violations = 3;
+    cache.store(&local).await;
+    assert_eq!(cache.apply_snapshot(&[refreshed]).await, 0);
+    assert_eq!(
+        cache
+            .heartbeat("attempt-a", CLIENT, BASE + 2_000)
+            .await
+            .expect("cached attempt")
+            .violations,
+        3
+    );
+}
 
 #[tokio::test]
 async fn start_persists_the_attempt_and_same_device_start_resumes_it() {
@@ -190,6 +307,80 @@ async fn start_persists_the_attempt_and_same_device_start_resumes_it() {
     assert_eq!(second.attempt.id, "attempt-1");
     assert_eq!(second.attempt.resume_count, 1);
     assert_eq!(total_attempts(&repository, "0012345678").await, 1);
+}
+
+#[tokio::test]
+async fn start_new_with_exam_returns_the_attempt_and_exam_in_one_statement() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = database_path(&dir, "one-shot.db");
+    let store = migrated_store(&path).await;
+    seed_exam_and_global_url(&store, "1234").await;
+    let repository = AttemptRepository::new(store);
+
+    let started = repository
+        .start_new_with_exam(&new_start("0012345678", "1234", "attempt-1", BASE))
+        .await
+        .expect("one-shot start")
+        .expect("inserted row");
+
+    assert_eq!(started.attempt.id, "attempt-1");
+    assert_eq!(started.attempt.status, AttemptStatus::Active);
+    assert_eq!(started.attempt.deadline, BASE + 60_000);
+    assert_eq!(started.attempt.started_at, BASE);
+    assert_eq!(started.attempt.unlock_code.as_deref(), Some(CODE));
+    assert_eq!(started.exam.id, EXAM);
+    assert_eq!(started.exam.subject, "Matematika");
+    assert_eq!(started.exam.date, "2026-11-16");
+    assert_eq!(started.exam.start_time, "08:00");
+    assert_eq!(started.exam.end_time, "10:00");
+    assert_eq!(started.exam.duration, 1);
+    assert_eq!(started.exam.url, "https://example.test/form");
+    assert!(!started.exam.uses_global_url);
+    assert_eq!(
+        started.exam.global_form_url,
+        "https://example.test/global-form"
+    );
+
+    let stored = repository
+        .get("attempt-1")
+        .await
+        .expect("read attempt")
+        .expect("attempt row");
+    assert_eq!(stored, started.attempt);
+}
+
+#[tokio::test]
+async fn start_new_with_exam_returns_none_for_wrong_pin_and_open_attempt() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = database_path(&dir, "one-shot-none.db");
+    let store = migrated_store(&path).await;
+    seed_exam_and_global_url(&store, "1234").await;
+    let repository = AttemptRepository::new(store);
+
+    let wrong_pin = repository
+        .start_new_with_exam(&new_start("0012345678", "0000", "attempt-1", BASE))
+        .await
+        .expect("wrong pin is not a storage failure");
+    assert!(wrong_pin.is_none());
+    assert_eq!(total_attempts(&repository, "0012345678").await, 0);
+
+    repository
+        .start_new_with_exam(&new_start("0012345678", "1234", "attempt-2", BASE))
+        .await
+        .expect("first start")
+        .expect("inserted row");
+
+    let open_attempt = repository
+        .start_new_with_exam(&new_start("0012345678", "1234", "attempt-3", BASE + 1_000))
+        .await
+        .expect("open attempt is not a storage failure");
+    assert!(open_attempt.is_none());
+    assert_eq!(total_attempts(&repository, "0012345678").await, 1);
+    assert!(repository
+        .get("attempt-3")
+        .await
+        .expect("read attempt")
+        .is_none());
 }
 
 #[tokio::test]
@@ -835,6 +1026,7 @@ async fn audit_insert_failure_rolls_back_the_attempt_transition() {
     assert_eq!(logs[0].text("student_name"), Some("Siti Aminah"));
     assert_eq!(logs[0].text("nisn"), Some("0012345678"));
     assert_eq!(logs[0].text("subject"), Some("Matematika"));
+    assert_eq!(logs[0].text("exam_room"), Some("1"));
     let created_at = logs[0].text("created_at").expect("created_at");
     assert_eq!(created_at.len(), 24);
     assert!(created_at.ends_with('Z'));

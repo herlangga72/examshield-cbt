@@ -67,6 +67,9 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // One large read every few seconds replaces one read per student per
+    // heartbeat, so the database sees far fewer round trips.
+    state.start_background_tasks();
     let app = build_router(state);
 
     let addr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));

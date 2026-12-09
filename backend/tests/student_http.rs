@@ -496,6 +496,97 @@ async fn heartbeat_reports_remaining_time_and_a_server_timing_header() {
 }
 
 #[tokio::test]
+async fn heartbeat_returns_204_when_the_client_state_is_unchanged() {
+    let harness = harness().await;
+    seed_exam(&harness.store, EXAM, PIN, FORM_URL).await;
+    let id = start_attempt(&harness, CLIENT).await;
+    harness.clock.set(BASE + 1_000);
+    let uri = format!("/api/attempts/{id}/heartbeat");
+
+    let seen = |violations: u32| {
+        json!({
+            "clientId": CLIENT,
+            "status": "active",
+            "violations": violations,
+            "unlockCount": 0,
+            "extensionCount": 0,
+            "locked": false,
+            "remainingSeconds": 59
+        })
+    };
+
+    let (status, _, body) = post_json(&harness.app, &uri, seen(0)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(body, Value::Null, "204 must not carry a body");
+
+    let (status, _, _) = post_json(&harness.app, &uri, seen(0)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, _, _) = post_json(
+        &harness.app,
+        &format!("/api/attempts/{id}/violations"),
+        json!({ "clientId": CLIENT, "reason": "Membuka tab lain" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _, body) = post_json(&harness.app, &uri, seen(0)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["attempt"]["violations"], 1);
+
+    let (status, _, _) = post_json(&harness.app, &uri, seen(1)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // The periodic full resync sends only the device id, so it always gets the
+    // complete body even though the echoed state would have been unchanged.
+    let (status, _, body) = post_json(&harness.app, &uri, json!({ "clientId": CLIENT })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["attempt"]["violations"], 1);
+}
+
+#[tokio::test]
+async fn heartbeat_repeats_a_missed_body_until_the_client_catches_up() {
+    let harness = harness().await;
+    seed_exam(&harness.store, EXAM, PIN, FORM_URL).await;
+    let id = start_attempt(&harness, CLIENT).await;
+    harness.clock.set(BASE + 1_000);
+    let uri = format!("/api/attempts/{id}/heartbeat");
+
+    let seen = json!({
+        "clientId": CLIENT,
+        "status": "active",
+        "violations": 0,
+        "unlockCount": 0,
+        "extensionCount": 0,
+        "locked": false,
+        "remainingSeconds": 59
+    });
+    let (status, _, _) = post_json(&harness.app, &uri, seen.clone()).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, _, _) = post_json(
+        &harness.app,
+        &format!("/api/attempts/{id}/violations"),
+        json!({ "clientId": CLIENT, "reason": "Membuka tab lain" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // A lost 200 is not lost state: the same stale echo keeps producing the full
+    // body until the client echoes the new value.
+    for _ in 0..2 {
+        let (status, _, body) = post_json(&harness.app, &uri, seen.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["attempt"]["violations"], 1);
+    }
+
+    let mut caught_up = seen.clone();
+    caught_up["violations"] = json!(1);
+    let (status, _, _) = post_json(&harness.app, &uri, caught_up).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
 async fn heartbeat_expires_at_the_deadline_and_logs_expiry_once() {
     let harness = harness().await;
     seed_exam(&harness.store, EXAM, PIN, FORM_URL).await;

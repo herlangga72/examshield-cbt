@@ -68,6 +68,76 @@ const SELECT_COLUMNS: &str =
      extended_ms, last_extended_at, last_extension_reason, resume_after_extension, \
      created_at, updated_at FROM attempts";
 
+/// Builds the conditional-attempt insert with an explicit "no live row"
+/// predicate. The transaction path and the single-statement fast path use
+/// different predicates, so the shared column/parameter shape lives here once.
+macro_rules! insert_attempt_sql {
+    ($open:literal) => {
+        concat!(
+            "INSERT INTO attempts (\
+                 id, exam_id, subject, student_name, nisn, client_id, status, \
+                 started_at, deadline, violations, strikes, unlock_count, unlock_code, \
+                 unlock_code_updated_at, last_unlock_at, resume_count, last_resume_at, \
+                 last_violation_at, last_violation_reason, ended_at, exit_reason, \
+                 extension_count, extended_ms, last_extended_at, last_extension_reason, \
+                 resume_after_extension, created_at, updated_at, exam_room\
+             ) SELECT \
+                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, \
+                 ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29\
+             WHERE NOT EXISTS (",
+            $open,
+            ")"
+        )
+    };
+}
+
+/// Insert used by the transactional transition. It only blocks when a
+/// same-NISN row is still `active`; an already-expired row for another exam
+/// must not stop a fresh start.
+const INSERT_ATTEMPT_IF_NO_ACTIVE_SQL: &str =
+    insert_attempt_sql!("SELECT 1 FROM attempts WHERE nisn = ?5 AND status = 'active'");
+
+/// Insert used by the single-statement fast path. It blocks on any
+/// non-finished row. If one exists the caller falls back to the full
+/// transition, which owns resume, prior-expiry, and 409 behavior.
+const INSERT_ATTEMPT_IF_NO_OPEN_SQL: &str =
+    insert_attempt_sql!("SELECT 1 FROM attempts WHERE nisn = ?5 AND status <> 'finished'");
+
+/// One-statement student start for the hot unlock path.
+///
+/// The exam row supplies `subject` and `duration`, the `WHERE` clause enforces
+/// the exam id and PIN, and the `NOT EXISTS` guard preserves the single live
+/// attempt rule. `RETURNING` carries the inserted attempt plus the exam fields
+/// and global form URL the response needs, so a successful start is one
+/// database round trip instead of a read followed by an insert.
+///
+/// A zero-row result is ambiguous by design (missing exam, wrong PIN, or an
+/// existing open attempt). The handler falls back to the explicit read and
+/// transition path to return the correct 404/403/409/resume outcome.
+const START_NEW_WITH_EXAM_SQL: &str = "INSERT INTO attempts (\
+         id, exam_id, subject, student_name, nisn, client_id, status, \
+         started_at, deadline, violations, strikes, unlock_count, unlock_code, \
+         unlock_code_updated_at, last_unlock_at, resume_count, last_resume_at, \
+         last_violation_at, last_violation_reason, ended_at, exit_reason, \
+         extension_count, extended_ms, last_extended_at, last_extension_reason, \
+         resume_after_extension, created_at, updated_at, exam_room\
+     ) SELECT \
+         ?1, e.id, e.subject, ?2, ?3, ?4, 'active', \
+         ?10, ?5 + (CASE WHEN e.duration < 1 THEN 1 ELSE e.duration END) * 60000, \
+         0, 0, 0, ?6, NULL, NULL, 0, ?12, NULL, NULL, NULL, NULL, \
+         0, 0, NULL, NULL, 0, ?10, ?11, ?7 \
+     FROM exams e \
+     WHERE e.id = ?8 AND e.pin = ?9 \
+       AND NOT EXISTS (SELECT 1 FROM attempts WHERE nisn = ?3 AND status <> 'finished') \
+     RETURNING *, \
+         (SELECT date FROM exams WHERE id = exam_id) AS exam_date, \
+         (SELECT start_time FROM exams WHERE id = exam_id) AS exam_start_time, \
+         (SELECT end_time FROM exams WHERE id = exam_id) AS exam_end_time, \
+         (SELECT duration FROM exams WHERE id = exam_id) AS exam_duration, \
+         (SELECT url FROM exams WHERE id = exam_id) AS exam_url, \
+         (SELECT uses_global_url FROM exams WHERE id = exam_id) AS exam_uses_global_url, \
+         (SELECT google_form_url FROM settings WHERE id = 'portal') AS global_form_url";
+
 /// Repository failure. Domain failures always come from the pure lifecycle;
 /// storage failures are sanitized and never include SQL or driver text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,6 +190,46 @@ impl std::fmt::Display for AttemptRepositoryError {
 
 impl std::error::Error for AttemptRepositoryError {}
 
+/// Inputs for the one-statement student start.
+///
+/// The exam subject and duration come from the database, so callers provide
+/// only the id and PIN they were given.
+#[derive(Clone, Copy, Debug)]
+pub struct NewStartInput<'a> {
+    pub exam_id: &'a str,
+    pub pin: &'a str,
+    pub student_name: &'a str,
+    pub nisn: &'a str,
+    pub exam_room: &'a str,
+    pub client_id: &'a str,
+    pub now: i64,
+    pub new_id: &'a str,
+    pub unlock_code: &'a str,
+}
+
+/// Exam fields returned alongside the inserted attempt.
+///
+/// The public projection only needs these values; PIN and timestamps are not
+/// included.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewStartExam {
+    pub id: String,
+    pub subject: String,
+    pub date: String,
+    pub start_time: String,
+    pub end_time: String,
+    pub duration: u16,
+    pub url: String,
+    pub uses_global_url: bool,
+    pub global_form_url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewStartResult {
+    pub attempt: Attempt,
+    pub exam: NewStartExam,
+}
+
 /// SQL-backed attempt repository.
 ///
 /// Cheap to clone because [`Store`] is cheap to clone.
@@ -168,6 +278,31 @@ impl AttemptRepository {
         row.as_ref().map(AttemptRow::from_row).transpose()
     }
 
+    /// Reads many attempts in one statement.
+    ///
+    /// The heartbeat snapshot refresher uses this so a batch of active students
+    /// costs one round trip instead of one read per student. Callers should keep
+    /// `ids` at or below [`super::cache::SNAPSHOT_BATCH`] so the statement stays
+    /// inside the SQLite parameter limit.
+    pub async fn find_many(&self, ids: &[String]) -> Result<Vec<Attempt>, AttemptRepositoryError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = (1..=ids.len())
+            .map(|index| format!("?{index}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let params: Vec<SqlValue> = ids.iter().cloned().map(SqlValue::Text).collect();
+        let rows = self
+            .store
+            .query(
+                &format!("{SELECT_COLUMNS} WHERE id IN ({placeholders})"),
+                &params,
+            )
+            .await?;
+        rows.iter().map(AttemptRow::from_row).collect()
+    }
+
     /// Newest non-finished attempt for a NISN.
     ///
     /// Matches the legacy `findAttemptsByNisn` selection: descending
@@ -189,16 +324,127 @@ impl AttemptRepository {
         row.as_ref().map(AttemptRow::from_row).transpose()
     }
 
+    /// Attempts a brand-new start as one conditional `INSERT`.
+    ///
+    /// The exam-start burst is dominated by first-time students. The general
+    /// transition needs `BEGIN IMMEDIATE` + `SELECT` + `INSERT` + `COMMIT`,
+    /// four serialized round trips against the single writer. For a student
+    /// with no non-finished row the decision is exactly "insert if absent",
+    /// so one atomic statement is equivalent and much shorter.
+    ///
+    /// Returns `Ok(None)` when a non-finished row already exists. The caller
+    /// then runs the full transition, which owns resume, prior expiry, and
+    /// the 409 other-device/other-exam semantics.
+    async fn try_insert_new_attempt(
+        &self,
+        request: &lifecycle::StartRequest<'_>,
+    ) -> Result<Option<StartResult>, AttemptRepositoryError> {
+        let attempt = lifecycle::new_attempt(request);
+        let inserted = self
+            .store
+            .execute(INSERT_ATTEMPT_IF_NO_OPEN_SQL, &attempt_params(&attempt))
+            .await?;
+        if inserted == 1 {
+            self.cache.store(&attempt).await;
+            Ok(Some(StartResult {
+                attempt,
+                resumed: false,
+                prior: None,
+                events: Vec::new(),
+            }))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Starts a new attempt and returns the exam projection in one statement.
+    ///
+    /// This is the hot student unlock path: the exam id and PIN are validated
+    /// by the same `INSERT ... SELECT` that creates the row, and `RETURNING`
+    /// supplies the exam fields the response needs. `Ok(None)` means the
+    /// statement matched no exam, no PIN, or an existing open attempt; the
+    /// caller runs the explicit path to produce the correct error or resume.
+    pub async fn start_new_with_exam(
+        &self,
+        input: &NewStartInput<'_>,
+    ) -> Result<Option<NewStartResult>, AttemptRepositoryError> {
+        let timestamp = format_utc_iso(input.now);
+        let rows = self
+            .store
+            .query(
+                START_NEW_WITH_EXAM_SQL,
+                &[
+                    SqlValue::Text(input.new_id.to_owned()),
+                    SqlValue::Text(input.student_name.to_owned()),
+                    SqlValue::Text(input.nisn.to_owned()),
+                    SqlValue::Text(input.client_id.to_owned()),
+                    SqlValue::Integer(input.now),
+                    SqlValue::Text(input.unlock_code.to_owned()),
+                    SqlValue::Text(input.exam_room.to_owned()),
+                    SqlValue::Text(input.exam_id.to_owned()),
+                    SqlValue::Text(input.pin.to_owned()),
+                    SqlValue::Text(timestamp.clone()),
+                    SqlValue::Text(timestamp.clone()),
+                    SqlValue::Text(timestamp),
+                ],
+            )
+            .await?;
+        let Some(row) = rows.into_iter().next() else {
+            return Ok(None);
+        };
+
+        let attempt = AttemptRow::from_row(&row)?;
+        let duration = row
+            .integer("exam_duration")
+            .and_then(|value| u16::try_from(value).ok())
+            .ok_or(AttemptRepositoryError::Corrupt)?;
+        let exam = NewStartExam {
+            id: row
+                .text("exam_id")
+                .ok_or(AttemptRepositoryError::Corrupt)?
+                .to_owned(),
+            subject: row
+                .text("subject")
+                .ok_or(AttemptRepositoryError::Corrupt)?
+                .to_owned(),
+            date: row
+                .text("exam_date")
+                .ok_or(AttemptRepositoryError::Corrupt)?
+                .to_owned(),
+            start_time: row
+                .text("exam_start_time")
+                .ok_or(AttemptRepositoryError::Corrupt)?
+                .to_owned(),
+            end_time: row
+                .text("exam_end_time")
+                .ok_or(AttemptRepositoryError::Corrupt)?
+                .to_owned(),
+            duration,
+            url: row.text("exam_url").unwrap_or_default().to_owned(),
+            uses_global_url: row.integer("exam_uses_global_url").unwrap_or(0) != 0,
+            global_form_url: row.text("global_form_url").unwrap_or_default().to_owned(),
+        };
+        self.cache.store(&attempt).await;
+        Ok(Some(NewStartResult { attempt, exam }))
+    }
+
     /// Starts or resumes an attempt after a verified exam PIN.
     ///
-    /// The newest non-finished row is read inside the write transaction, so
-    /// exactly one concurrent start can create a live row. A second same-device
-    /// start resumes that row; a second different-device start records the
-    /// legacy strike and returns 409 without creating another live attempt.
+    /// A student with no open attempt is served by one conditional INSERT.
+    /// Otherwise the newest non-finished row is read inside the write
+    /// transaction, so exactly one concurrent start can create a live row. A
+    /// second same-device start resumes that row; a second different-device
+    /// start records the legacy strike and returns 409 without creating
+    /// another live attempt.
     pub async fn start(
         &self,
         request: lifecycle::StartRequest<'_>,
     ) -> Result<StartResult, AttemptRepositoryError> {
+        // New students dominate the exam-start burst and need no settings
+        // read: the policy only affects decisions about an existing attempt.
+        if let Some(result) = self.try_insert_new_attempt(&request).await? {
+            return Ok(result);
+        }
         let policy = self.policy.get(&self.store).await;
         for _ in 0..MAX_TRANSITION_RETRIES {
             let transaction = self.store.begin(TransactionMode::Immediate).await?;
@@ -677,22 +923,7 @@ async fn insert_attempt(
     attempt: &Attempt,
 ) -> Result<bool, AttemptRepositoryError> {
     let inserted = transaction
-        .execute(
-            "INSERT INTO attempts (\
-                 id, exam_id, subject, student_name, nisn, client_id, status, \
-                 started_at, deadline, violations, strikes, unlock_count, unlock_code, \
-                 unlock_code_updated_at, last_unlock_at, resume_count, last_resume_at, \
-                 last_violation_at, last_violation_reason, ended_at, exit_reason, \
-                 extension_count, extended_ms, last_extended_at, last_extension_reason, \
-                 resume_after_extension, created_at, updated_at, exam_room\
-             ) SELECT \
-                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, \
-                 ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29\
-             WHERE NOT EXISTS (\
-                 SELECT 1 FROM attempts WHERE nisn = ?5 AND status = 'active'\
-             )",
-            &attempt_params(attempt),
-        )
+        .execute(INSERT_ATTEMPT_IF_NO_ACTIVE_SQL, &attempt_params(attempt))
         .await?;
     Ok(inserted == 1)
 }
@@ -775,8 +1006,15 @@ async fn insert_events(
             .execute(
                 "INSERT INTO logs (\
                      id, attempt_id, kind, reason, total_violations, student_name, \
-                     nisn, subject, \"timestamp\", created_at\
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                     nisn, subject, \"timestamp\", created_at, exam_room\
+                 ) VALUES (\
+                     ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, \
+                     COALESCE((\
+                         SELECT CASE WHEN a.exam_room = '' THEN '' \
+                                     ELSE CAST(CAST(a.exam_room AS INTEGER) AS TEXT) END \
+                           FROM attempts a WHERE a.id = ?2\
+                     ), '')\
+                 )",
                 &[
                     SqlValue::Text(new_event_id()?),
                     SqlValue::Text(event.attempt_id.clone()),

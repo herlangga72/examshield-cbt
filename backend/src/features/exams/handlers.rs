@@ -382,24 +382,30 @@ async fn list_exams<A: ExamAuth>(State(api): State<ExamApi<A>>, headers: HeaderM
         Ok(actor) => actor,
         Err(error) => return error.into_response(),
     };
-    let global_form_url = match resolve_global_form_url(&api).await {
-        Ok(url) => url,
-        Err(error) => return error.into_response(),
-    };
     let repository = ExamRepository::new(&api.store);
+    let (exams, db_global_form_url) = match repository.list_with_global_form_url().await {
+        Ok(pair) => pair,
+        Err(error) => return repository_failure(error),
+    };
+    let global_form_url = if db_global_form_url.is_empty() {
+        api.global_form_url_fallback.to_string()
+    } else {
+        db_global_form_url
+    };
 
     match actor.as_ref() {
         Some(user) if user.role.is_teacher() => {
-            match repository.list_teacher(&global_form_url).await {
-                Ok(exams) => json_response(StatusCode::OK, ListResponse { exams }),
-                Err(error) => repository_failure(error),
-            }
+            let exams: Vec<TeacherExam> = exams
+                .iter()
+                .map(|exam| exam.teacher(&global_form_url))
+                .collect();
+            json_response(StatusCode::OK, ListResponse { exams })
         }
         _ => {
-            let exams: Vec<PublicExam> = match repository.list_public(&global_form_url).await {
-                Ok(exams) => exams,
-                Err(error) => return repository_failure(error),
-            };
+            let exams: Vec<PublicExam> = exams
+                .iter()
+                .map(|exam| exam.public(&global_form_url))
+                .collect();
             json_response(StatusCode::OK, ListResponse { exams })
         }
     }
