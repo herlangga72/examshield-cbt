@@ -4,8 +4,8 @@ import { building, dev } from '$app/env';
 const CONTENT_SECURITY_POLICY = [
 	"default-src 'self' blob:",
 	"script-src 'self' 'unsafe-inline'",
-	"style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com",
-	"font-src 'self' data: https://cdnjs.cloudflare.com",
+	"style-src 'self' 'unsafe-inline'",
+	"font-src 'self' data:",
 	"img-src 'self' data: blob:",
 	'frame-src https://docs.google.com https://forms.gle',
 	"connect-src 'self'",

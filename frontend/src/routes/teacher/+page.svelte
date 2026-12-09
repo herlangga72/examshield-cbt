@@ -1,5 +1,5 @@
 <script>
-	import { invalidateAll } from '$app/navigation';
+	import { invalidate } from '$app/navigation';
 	import { onMount } from 'svelte';
 	import { formatDuration } from '#lib/features/exams/exam-timer.js';
 	import { nextPollDelay, POLLING_POLICY } from '#lib/features/monitoring/polling.js';
@@ -125,7 +125,10 @@
 		refreshing = true;
 
 		try {
-			await invalidateAll();
+			// Only the dashboard load depends on this URL. The session read in the
+			// teacher layout does not need to run on every poll, which halves the
+			// requests each refresh sends.
+			await invalidate('/api/teacher/dashboard');
 			clockOffset = data.serverNow - Date.now();
 			lastUpdated = new Date(data.serverNow);
 			refreshError = '';
@@ -257,7 +260,7 @@
 		<section class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
 			<div class="flex items-center justify-between gap-2 mb-3">
 				<h2 class="font-bold text-slate-800 text-sm">
-					<i class="fas fa-chart-simple text-indigo-600 me-1"></i> Progres per Ujian
+					<i class="fas fa-chart-column text-indigo-600 me-1"></i> Progres per Ujian
 				</h2>
 				<span class="text-xs font-semibold text-slate-500">
 					{dashboard.stats.completionRate}% selesai hari ini

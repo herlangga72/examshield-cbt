@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@import './lib/assets/fa-subset.css';
 
 @theme {
 	--font-sans:

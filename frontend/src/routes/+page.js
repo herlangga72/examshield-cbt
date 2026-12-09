@@ -61,54 +61,37 @@ function toPublicExams(value) {
 }
 
 /**
- * Universal load for the student home page. It fetches the same-origin public
- * exam list from the browser during CSR navigations (and through SvelteKit's
- * server fetch during today's SSR, until the SPA cutover lands).
+ * Universal load for the student home page. The public exam list and the
+ * proctoring policy come from one same-origin bootstrap request so an
+ * exam-start burst halves its HTTP calls per student.
  * @type {import('./$types').PageLoad}
  */
 export async function load({ fetch }) {
-	const [examsResult, policyResult] = await Promise.allSettled([
-		fetch('/api/exams', {
-			method: 'GET',
-			headers: { accept: 'application/json' }
-		}),
-		fetch('/api/policy', {
-			method: 'GET',
-			headers: { accept: 'application/json' }
-		})
-	]);
-
 	/** @type {PublicExam[]} */
 	let exams = [];
+	/** @type {ExamPolicy} */
+	let policy = toPolicy(null);
+
 	try {
-		if (examsResult.status !== 'fulfilled') throw examsResult.reason;
-		const response = examsResult.value;
+		const response = await fetch('/api/bootstrap', {
+			method: 'GET',
+			headers: { accept: 'application/json' }
+		});
+
 		if (!response.ok) {
 			// Never forward the error body: it may contain server details.
-			console.warn(`[examshield] Daftar ujian tidak dapat dimuat (HTTP ${response.status}).`);
+			console.warn(
+				`[examshield] Data halaman siswa tidak dapat dimuat (HTTP ${response.status}).`
+			);
 		} else {
 			const payload = await response.json().catch(() => null);
 			exams = toPublicExams(payload?.exams);
+			policy = toPolicy(payload?.policy);
 		}
 	} catch {
 		// Offline or an aborted request: render the normal empty state instead
 		// of failing the whole page.
-		console.warn('[examshield] Daftar ujian tidak dapat dimuat (jaringan).');
-	}
-
-	/** @type {ExamPolicy} */
-	let policy = toPolicy(null);
-	try {
-		if (policyResult.status !== 'fulfilled') throw policyResult.reason;
-		const response = policyResult.value;
-		if (response.ok) {
-			const payload = await response.json().catch(() => null);
-			policy = toPolicy(payload?.policy);
-		} else {
-			console.warn(`[examshield] Kebijakan pengawasan tidak dapat dimuat (HTTP ${response.status}).`);
-		}
-	} catch {
-		console.warn('[examshield] Kebijakan pengawasan tidak dapat dimuat (jaringan).');
+		console.warn('[examshield] Data halaman siswa tidak dapat dimuat (jaringan).');
 	}
 
 	return { exams, policy };

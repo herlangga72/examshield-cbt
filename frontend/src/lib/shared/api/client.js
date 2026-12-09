@@ -17,11 +17,13 @@ export class ApiError extends Error {
  */
 export async function api(url, options = {}) {
 	const response = await fetch(url, options);
-	const payload = await response.json().catch(() => ({}));
+	// 204 means the server has nothing new to report, for example an unchanged
+	// heartbeat. There is no body to parse.
+	const payload = response.status === 204 ? null : await response.json().catch(() => ({}));
 	if (!response.ok) {
-		throw new ApiError(payload.message || 'Terjadi kesalahan pada server.', {
+		throw new ApiError(payload?.message || 'Terjadi kesalahan pada server.', {
 			status: response.status,
-			code: payload.code
+			code: payload?.code
 		});
 	}
 	return payload;

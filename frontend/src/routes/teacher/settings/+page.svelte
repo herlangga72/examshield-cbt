@@ -83,7 +83,7 @@
 
 	<form onsubmit={save} class="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-sm space-y-3">
 		<h2 class="font-bold text-slate-800 text-sm flex items-center gap-2">
-			<i class="fas fa-webhook text-indigo-600"></i> Webhook Google Sheets
+			<i class="fas fa-link text-indigo-600"></i> Webhook Google Sheets
 		</h2>
 		<p class="text-xs text-slate-500">
 			Setiap pelanggaran dikirim ke URL Apps Script ini. Kosongkan untuk menonaktifkan.
@@ -113,7 +113,7 @@
 
 	<section class="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-sm">
 		<h2 class="font-bold text-slate-800 text-sm flex items-center gap-2 mb-1">
-			<i class="fas fa-shield-halved text-emerald-600"></i> Kebijakan Pengawasan
+			<i class="fas fa-shield text-emerald-600"></i> Kebijakan Pengawasan
 		</h2>
 		<p class="text-xs text-slate-500 mb-3">
 			Nilai ini dipakai bersama oleh aplikasi siswa dan server.

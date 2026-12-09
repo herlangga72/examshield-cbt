@@ -29,3 +29,14 @@ test('api melempar ApiError dengan status dan code', async () => {
 		globalThis.fetch = original;
 	}
 });
+
+test('api mengembalikan null untuk 204 tanpa isi', async () => {
+	const original = globalThis.fetch;
+	globalThis.fetch = async () => new Response(null, { status: 204 });
+	try {
+		// Heartbeat yang tidak berubah memakai 204; tidak ada JSON untuk dibaca.
+		assert.equal(await api('/api/contoh'), null);
+	} finally {
+		globalThis.fetch = original;
+	}
+});

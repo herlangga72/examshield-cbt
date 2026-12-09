@@ -10,6 +10,7 @@
 	import LockdownOverlay from '#lib/features/proctoring/LockdownOverlay.svelte';
 	import ExamEndedOverlay from '#lib/features/exams/ExamEndedOverlay.svelte';
 	import { createProctor } from '#lib/features/proctoring/proctoring.js';
+	import { FULL_RESYNC_BEATS, heartbeatBody } from '#lib/features/exams/heartbeat.js';
 	import { formatDuration, secondsRemaining } from '#lib/features/exams/exam-timer.js';
 	import { EXAM_POLICY } from '#lib/features/exams/exam-policy.js';
 	import { nextPollDelay, POLLING_POLICY } from '#lib/features/monitoring/polling.js';
@@ -24,6 +25,8 @@
 	} from '#lib/features/auth/session-phase.js';
 
 	let { data } = $props();
+	/** Epoch ms when this tab received its bootstrap payload. */
+	const bootstrappedAt = Date.now();
 
 	// svelte-ignore state_referenced_locally
 	let policy = $state(data.policy ?? EXAM_POLICY);
@@ -88,6 +91,8 @@
 	let heartbeatTimer = null;
 	let heartbeatBusy = false;
 	let heartbeatFailures = 0;
+	/** Beats since the last full status body. Reaching the cap forces a resync. */
+	let beatsSinceSync = 0;
 
 	/**
 	 * @param {import('#lib/features/auth/session-phase.js').SessionPhase} next
@@ -186,7 +191,10 @@
 	function handleStudentLogin(identity) {
 		student = identity;
 		setPhase(SESSION_PHASE.SELECT);
-		refreshPublicExams();
+		// The page-load bootstrap is already fresh during the exam-start burst.
+		// Only refetch when the tab has been open long enough for the list to age,
+		// so logging in does not double every student's first request.
+		if (Date.now() - bootstrappedAt > 60_000) void refreshPublicExams();
 	}
 
 	function logoutStudent() {
@@ -290,6 +298,7 @@
 	function startHeartbeat() {
 		stopHeartbeat();
 		heartbeatFailures = 0;
+		beatsSinceSync = 0;
 		scheduleHeartbeat();
 	}
 
@@ -337,6 +346,9 @@
 		if (!attemptId || !isExamActive || heartbeatBusy) return;
 		const checkedId = attemptId;
 		heartbeatBusy = true;
+		beatsSinceSync += 1;
+		const fullSync = beatsSinceSync >= FULL_RESYNC_BEATS;
+		if (fullSync) beatsSinceSync = 0;
 
 		try {
 			const payload = await api(
@@ -344,12 +356,36 @@
 				{
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({ clientId: getClientId() })
+					// Echo what this page already renders so an unchanged beat can
+					// come back as an empty 204 instead of a 270-byte status body.
+					// Every FULL_RESYNC_BEATS-th beat sends only the device id, which
+					// forces a full body and re-anchors every field.
+					body: JSON.stringify(
+						heartbeatBody(
+							{
+								clientId: getClientId(),
+								status: 'active',
+								violations: violationCount,
+								unlockCount,
+								extensionCount,
+								locked: phase === SESSION_PHASE.LOCKED,
+								// Recomputed from the absolute deadline so a throttled
+								// background tab still reports a current value.
+								remainingSeconds: secondsRemaining(examDeadline)
+							},
+							fullSync
+						)
+					)
 				}
 			);
 
 			if (!isExamActive || attemptId !== checkedId) return;
 			heartbeatFailures = 0;
+			// 204 (no change) and a body-less 200 both leave the local state alone.
+			// A 200 that failed to arrive repeats on its own: the echo below still
+			// describes the old state, so the next beat returns 200 again.
+			if (!payload?.attempt) return;
+			beatsSinceSync = 0;
 			violationCount = Number(payload.attempt.violations) || violationCount;
 			const latestUnlockCount = Number(payload.attempt.unlockCount) || 0;
 			if (latestUnlockCount > unlockCount) {
@@ -669,6 +705,16 @@
 		void checkAttemptStatus();
 	}
 
+	/**
+	 * A dropped connection can leave the heartbeat in a backoff wait. When the
+	 * network comes back, retry right away instead of waiting for the cap.
+	 */
+	function onNetworkOnline() {
+		if (!isExamActive || !attemptId) return;
+		heartbeatFailures = 0;
+		void checkAttemptStatus();
+	}
+
 	/** Best-effort log when the page is closed or navigated away on a phone. */
 	function sendExitBeacon() {
 		if (!attemptId) return;
@@ -734,10 +780,12 @@
 		});
 		proctor.start();
 		document.addEventListener('visibilitychange', onVisibilityChange);
+		window.addEventListener('online', onNetworkOnline);
 		void tryResumeAttempt();
 
 		return () => {
 			document.removeEventListener('visibilitychange', onVisibilityChange);
+			window.removeEventListener('online', onNetworkOnline);
 			proctor?.stop();
 			proctor = null;
 			stopHeartbeat();

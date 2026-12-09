@@ -23,9 +23,6 @@ export async function isolateNetwork(context) {
 		if (requestUrl.origin === localOrigin) return route.continue();
 		return route.abort('blockedbyclient');
 	});
-	await context.route('https://cdnjs.cloudflare.com/**', (route) =>
-		route.fulfill({ status: 200, contentType: 'text/css', body: '' })
-	);
 	await context.route('**/e2e-form*', (route) =>
 		route.fulfill({
 			status: 200,

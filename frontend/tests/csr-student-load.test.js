@@ -40,7 +40,7 @@ function jsonResponse(body, status = 200) {
 	});
 }
 
-test('memuat daftar ujian dari GET /api/exams pada origin yang sama', async () => {
+test('memuat daftar ujian dan kebijakan dari satu GET /api/bootstrap', async () => {
 	const exams = [
 		{
 			id: 'exam_1',
@@ -52,15 +52,15 @@ test('memuat daftar ujian dari GET /api/exams pada origin yang sama', async () =
 			hasForm: true
 		}
 	];
-	const { event, calls } = fakeEvent(jsonResponse({ exams }));
+	const policy = { ...DEFAULT_POLICY, strikesBeforeLockdown: 4 };
+	const { event, calls } = fakeEvent(jsonResponse({ exams, policy }));
 
 	const data = await load(event);
 
-	assert.equal(calls.length, 2);
-	assert.equal(calls[0].url, '/api/exams');
+	assert.equal(calls.length, 1);
+	assert.equal(calls[0].url, '/api/bootstrap');
 	assert.equal(calls[0].init?.method, 'GET');
-	assert.equal(calls[1].url, '/api/policy');
-	assert.deepEqual(data, { exams, policy: DEFAULT_POLICY });
+	assert.deepEqual(data, { exams, policy });
 });
 
 test('hanya meneruskan field publik dan tidak membocorkan PIN, URL, atau flag guru', async () => {

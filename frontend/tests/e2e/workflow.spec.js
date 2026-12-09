@@ -91,13 +91,19 @@ test('student unlock, heartbeat and teacher monitoring work end to end', async (
 		await expect(studentPage.locator('#examIframe')).toHaveAttribute('title', 'Lembar soal ujian');
 
 		const heartbeat = await heartbeatResponse;
-		expect(heartbeat.status()).toBe(200);
-		expect(heartbeat.headers()['server-timing']).toContain('heartbeat');
-		const heartbeatBody = await heartbeat.json();
-		expect(heartbeatBody.ok).toBe(true);
-		expect(typeof heartbeatBody.serverNow).toBe('number');
-		expect(heartbeatBody.attempt.status).toBe('active');
-		expect(heartbeatBody.attempt.remainingSeconds).toBeGreaterThan(0);
+		// A beat that echoes the state the page already renders comes back as an
+		// empty 204. A drifted timer or a server-side change still returns 200.
+		expect([200, 204]).toContain(heartbeat.status());
+		if (heartbeat.status() === 204) {
+			expect(await heartbeat.text()).toBe('');
+		} else {
+			expect(heartbeat.headers()['server-timing']).toContain('heartbeat');
+			const heartbeatBody = await heartbeat.json();
+			expect(heartbeatBody.ok).toBe(true);
+			expect(typeof heartbeatBody.serverNow).toBe('number');
+			expect(heartbeatBody.attempt.status).toBe('active');
+			expect(heartbeatBody.attempt.remainingSeconds).toBeGreaterThan(0);
+		}
 	} finally {
 		await studentContext.close();
 	}

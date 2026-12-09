@@ -1,0 +1,82 @@
+/*
+ * Font Awesome Free 6.0.0 solid glyphs, subset to the icons this app uses.
+ * Fonts: SIL OFL 1.1. Icons: CC BY 4.0. Code: MIT.
+ * Generated file. Re-run the subset script after adding a new fa-* icon.
+ */
+@font-face {
+  font-family: "ExamShield Icons";
+  font-style: normal;
+  font-weight: 900;
+  font-display: block;
+  src: url("./fa-solid-subset.woff2") format("woff2");
+}
+
+.fas {
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-font-smoothing: antialiased;
+  display: var(--fa-display, inline-block);
+  font-family: "ExamShield Icons";
+  font-style: normal;
+  font-variant: normal;
+  font-weight: 900;
+  line-height: 1;
+  text-rendering: auto;
+}
+
+.fa-spin {
+  animation: fa-spin 2s linear infinite;
+}
+
+@keyframes fa-spin {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+.fa-arrow-left::before { content: "\f060"; }
+.fa-arrow-right::before { content: "\f061"; }
+.fa-arrow-right-arrow-left::before { content: "\f0ec"; }
+.fa-ban::before { content: "\f05e"; }
+.fa-bell::before { content: "\f0f3"; }
+.fa-calendar-day::before { content: "\f783"; }
+.fa-calendar-days::before { content: "\f073"; }
+.fa-chart-column::before { content: "\e0e3"; }
+.fa-check-circle::before { content: "\f058"; }
+.fa-circle-check::before { content: "\f058"; }
+.fa-circle-info::before { content: "\f05a"; }
+.fa-circle-notch::before { content: "\f1ce"; }
+.fa-clock::before { content: "\f017"; }
+.fa-clock-rotate-left::before { content: "\f1da"; }
+.fa-desktop::before { content: "\f390"; }
+.fa-door-open::before { content: "\f52b"; }
+.fa-expand::before { content: "\f065"; }
+.fa-file-csv::before { content: "\f6dd"; }
+.fa-flag-checkered::before { content: "\f11e"; }
+.fa-gauge-high::before { content: "\f625"; }
+.fa-gear::before { content: "\f013"; }
+.fa-hourglass-end::before { content: "\f253"; }
+.fa-id-card::before { content: "\f2c2"; }
+.fa-key::before { content: "\f084"; }
+.fa-link::before { content: "\f0c1"; }
+.fa-lock::before { content: "\f023"; }
+.fa-lock-open::before { content: "\f3c1"; }
+.fa-mobile-screen-button::before { content: "\f3cd"; }
+.fa-plus::before { content: "\2b"; }
+.fa-plus-circle::before { content: "\f055"; }
+.fa-right-from-bracket::before { content: "\f2f5"; }
+.fa-right-to-bracket::before { content: "\f2f6"; }
+.fa-rotate::before { content: "\f2f1"; }
+.fa-save::before { content: "\f0c7"; }
+.fa-shield::before { content: "\f132"; }
+.fa-shuffle::before { content: "\f074"; }
+.fa-stop::before { content: "\f04d"; }
+.fa-stopwatch::before { content: "\f2f2"; }
+.fa-trash::before { content: "\f1f8"; }
+.fa-triangle-exclamation::before { content: "\f071"; }
+.fa-up-right-from-square::before { content: "\f35d"; }
+.fa-user::before { content: "\f007"; }
+.fa-user-clock::before { content: "\f4fd"; }
+.fa-user-graduate::before { content: "\f501"; }
+.fa-user-plus::before { content: "\f234"; }
+.fa-user-shield::before { content: "\f505"; }
+.fa-user-tie::before { content: "\f508"; }
+.fa-users::before { content: "\f0c0"; }

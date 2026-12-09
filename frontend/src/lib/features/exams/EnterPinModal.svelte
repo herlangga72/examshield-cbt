@@ -55,7 +55,7 @@
 			class="bg-amber-50 border border-amber-200 text-amber-900 p-2.5 rounded-lg text-left text-[11px] mb-4 space-y-1"
 		>
 			<div class="font-bold flex items-center gap-1">
-				<i class="fas fa-mobile-screen"></i> Khusus Pengguna HP:
+				<i class="fas fa-mobile-screen-button"></i> Khusus Pengguna HP:
 			</div>
 			<div>
 				Aktifkan fitur <strong>"Sematkan Aplikasi / Pin App"</strong> di HP Anda agar tombol Home/Back

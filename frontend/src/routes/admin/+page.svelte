@@ -251,7 +251,7 @@
 					href="/teacher/settings"
 					class="text-xs bg-indigo-800 hover:bg-indigo-700 px-3 py-1.5 rounded-lg border border-indigo-700"
 				>
-					<i class="fas fa-shield-halved me-1"></i> Kebijakan Pengawasan
+					<i class="fas fa-shield me-1"></i> Kebijakan Pengawasan
 				</a>
 				<a
 					href="/"

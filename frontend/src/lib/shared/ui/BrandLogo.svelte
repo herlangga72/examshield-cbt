@@ -1,5 +1,5 @@
 <script>
-	import logo from '#lib/assets/logo-smk.png';
+	import logo from '#lib/assets/logo-smk.webp';
 
 	/**
 	 * @type {{ size?: 'sm' | 'md' | 'lg' | 'xl', label?: string }}
