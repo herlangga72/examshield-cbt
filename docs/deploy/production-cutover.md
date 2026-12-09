@@ -226,7 +226,7 @@ The candidate starts with:
 | Setting | Value |
 |---|---|
 | `--min-instances` | `0` |
-| `--max-instances` | `5` |
+| `--max-instances` | `3` |
 | `--concurrency` | `80` |
 | `--cpu` | `1` |
 | `--memory` | `1Gi` |
@@ -564,7 +564,7 @@ gcloud run deploy "$SERVICE" \
   --cpu 1 \
   --concurrency 80 \
   --min-instances 0 \
-  --max-instances 5 \
+  --max-instances 3 \
   --timeout 60 \
   --cpu-throttling \
   --labels app=examshield,environment=production,component=rust-candidate \

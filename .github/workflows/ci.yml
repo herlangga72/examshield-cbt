@@ -271,7 +271,13 @@ jobs:
             --region="${GCP_REGION}" \
             --image="${AR_IMAGE}:${{ needs.prepare.outputs.image_tag }}" \
             --memory=1Gi \
-            --concurrency=40 \
+            --cpu=1 \
+            --concurrency=80 \
+            --min-instances=0 \
+            --max-instances=3 \
+            --timeout=60 \
+            --cpu-throttling \
+            --cpu-boost \
             --quiet
 
       - name: Download frontend build for Firebase Hosting
